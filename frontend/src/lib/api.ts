@@ -229,7 +229,11 @@ export const api = {
   createProduct: (payload: Record<string, unknown>) =>
     request<Product>("/api/products", { method: "POST", body: JSON.stringify(payload) }),
   getWarehouses: () => request<Warehouse[]>("/api/warehouses"),
+  createWarehouse: (payload: Record<string, unknown>) =>
+    request<Warehouse>("/api/warehouses", { method: "POST", body: JSON.stringify(payload) }),
   getSuppliers: () => request<Supplier[]>("/api/suppliers"),
+  createSupplier: (payload: Record<string, unknown>) =>
+    request<Supplier>("/api/suppliers", { method: "POST", body: JSON.stringify(payload) }),
   getMovements: (limit = 60) => request<StockMovement[]>(`/api/movements?limit=${limit}`),
   createMovement: (payload: Record<string, unknown>) =>
     request<StockMovement>("/api/movements", { method: "POST", body: JSON.stringify(payload) }),

@@ -66,8 +66,24 @@ export default function ErpApp() {
   // Modals
   const [showAddProduct, setShowAddProduct] = useState(false);
   const [showMoveModal, setShowMoveModal] = useState(false);
+  const [showAddWarehouse, setShowAddWarehouse] = useState(false);
+  const [showAddSupplier, setShowAddSupplier] = useState(false);
 
   // Forms
+  const [newWarehouse, setNewWarehouse] = useState({
+    name: "",
+    code: "",
+    location: "",
+    capacity: "5000",
+  });
+
+  const [newSupplier, setNewSupplier] = useState({
+    name: "",
+    email: "",
+    phone: "",
+    lead_time_days: "7",
+    reliability_score: "0.95",
+  });
   const [newProduct, setNewProduct] = useState({
     sku: "",
     name: "",
@@ -179,6 +195,43 @@ export default function ErpApp() {
       await loadAll();
     } catch (e) {
       showToast(e instanceof Error ? e.message : "Failed to update PO");
+    }
+  };
+
+  const handleCreateWarehouse = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      await api.createWarehouse({
+        name: newWarehouse.name.trim(),
+        code: newWarehouse.code.trim().toUpperCase(),
+        location: newWarehouse.location.trim(),
+        capacity: Number(newWarehouse.capacity),
+      });
+      setShowAddWarehouse(false);
+      setNewWarehouse({ name: "", code: "", location: "", capacity: "5000" });
+      showToast("Warehouse created");
+      await loadAll();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Could not add warehouse");
+    }
+  };
+
+  const handleCreateSupplier = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      await api.createSupplier({
+        name: newSupplier.name.trim(),
+        email: newSupplier.email.trim() || null,
+        phone: newSupplier.phone.trim() || null,
+        lead_time_days: Number(newSupplier.lead_time_days),
+        reliability_score: Number(newSupplier.reliability_score),
+      });
+      setShowAddSupplier(false);
+      setNewSupplier({ name: "", email: "", phone: "", lead_time_days: "7", reliability_score: "0.95" });
+      showToast("Supplier added");
+      await loadAll();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Could not add supplier");
     }
   };
 
@@ -393,6 +446,35 @@ export default function ErpApp() {
               {/* TAB 1: OVERVIEW */}
               {activeTab === "overview" && overview && (
                 <div className="space-y-6">
+                  {overview.kpis.total_skus === 0 && (
+                    <div className="rounded-2xl border border-indigo-500/30 bg-indigo-950/20 p-5">
+                      <h2 className="text-sm font-semibold text-white">Welcome to NexusERP (Clean Database)</h2>
+                      <p className="mt-1 text-xs text-slate-300">
+                        Start by adding your first warehouse, supplier, and product. As you record stock movements, the local scikit-learn ML models will automatically generate demand forecasts, reorder alerts, and anomaly scores.
+                      </p>
+                      <div className="mt-3 flex flex-wrap gap-2">
+                        <button
+                          onClick={() => setShowAddWarehouse(true)}
+                          className="rounded-lg border border-indigo-500/40 bg-indigo-600/20 px-3 py-1.5 text-xs font-medium text-indigo-200 hover:bg-indigo-600/30"
+                        >
+                          1. Add Warehouse
+                        </button>
+                        <button
+                          onClick={() => setShowAddSupplier(true)}
+                          className="rounded-lg border border-indigo-500/40 bg-indigo-600/20 px-3 py-1.5 text-xs font-medium text-indigo-200 hover:bg-indigo-600/30"
+                        >
+                          2. Add Supplier
+                        </button>
+                        <button
+                          onClick={() => setShowAddProduct(true)}
+                          className="rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-indigo-500"
+                        >
+                          3. Add Product
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
                   {/* KPI Cards */}
                   <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
                     <KpiCard
@@ -895,6 +977,20 @@ export default function ErpApp() {
               {activeTab === "operations" && (
                 <div className="space-y-6">
                   {/* Warehouses */}
+                  <div className="flex items-center justify-between">
+                    <h2 className="text-sm font-semibold text-white">Warehouses</h2>
+                    <button
+                      onClick={() => setShowAddWarehouse(true)}
+                      className="flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-indigo-500"
+                    >
+                      <Plus className="h-3.5 w-3.5" /> Add Warehouse
+                    </button>
+                  </div>
+                  {warehouses.length === 0 ? (
+                    <div className="rounded-2xl border border-slate-800 bg-[#0e1525] p-6 text-center text-xs text-slate-400">
+                      No warehouses yet. Click &ldquo;Add Warehouse&rdquo; to create your first location.
+                    </div>
+                  ) : (
                   <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
                     {warehouses.map((wh) => (
                       <div key={wh.id} className="rounded-2xl border border-slate-800 bg-[#0e1525] p-5">
@@ -923,6 +1019,7 @@ export default function ErpApp() {
                       </div>
                     ))}
                   </div>
+                  )}
 
                   {/* Purchase Orders */}
                   <div className="rounded-2xl border border-slate-800 bg-[#0e1525] p-5">
@@ -991,7 +1088,18 @@ export default function ErpApp() {
 
                   {/* Suppliers */}
                   <div className="rounded-2xl border border-slate-800 bg-[#0e1525] p-5">
-                    <h3 className="mb-3 text-sm font-semibold text-white">Suppliers Directory</h3>
+                    <div className="mb-3 flex items-center justify-between">
+                      <h3 className="text-sm font-semibold text-white">Suppliers Directory</h3>
+                      <button
+                        onClick={() => setShowAddSupplier(true)}
+                        className="flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800"
+                      >
+                        <Plus className="h-3.5 w-3.5" /> Add Supplier
+                      </button>
+                    </div>
+                    {suppliers.length === 0 ? (
+                      <div className="text-xs text-slate-400">No suppliers added yet.</div>
+                    ) : (
                     <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
                       {suppliers.map((s) => (
                         <div key={s.id} className="rounded-xl border border-slate-800 bg-slate-950/60 p-3.5 text-xs">
@@ -1006,6 +1114,7 @@ export default function ErpApp() {
                         </div>
                       ))}
                     </div>
+                    )}
                   </div>
                 </div>
               )}
@@ -1013,6 +1122,138 @@ export default function ErpApp() {
           )}
         </main>
       </div>
+
+      {/* Modal: Add Warehouse */}
+      {showAddWarehouse && (
+        <Modal title="Add New Warehouse" onClose={() => setShowAddWarehouse(false)}>
+          <form onSubmit={handleCreateWarehouse} className="space-y-3 text-xs">
+            <div className="grid grid-cols-2 gap-3">
+              <Field label="Warehouse Name">
+                <input
+                  required
+                  value={newWarehouse.name}
+                  onChange={(e) => setNewWarehouse({ ...newWarehouse, name: e.target.value })}
+                  placeholder="Main Warehouse"
+                  className="input-cls"
+                />
+              </Field>
+              <Field label="Code">
+                <input
+                  required
+                  value={newWarehouse.code}
+                  onChange={(e) => setNewWarehouse({ ...newWarehouse, code: e.target.value })}
+                  placeholder="WH-01"
+                  className="input-cls"
+                />
+              </Field>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <Field label="Location">
+                <input
+                  required
+                  value={newWarehouse.location}
+                  onChange={(e) => setNewWarehouse({ ...newWarehouse, location: e.target.value })}
+                  placeholder="City, State"
+                  className="input-cls"
+                />
+              </Field>
+              <Field label="Capacity (units)">
+                <input
+                  type="number"
+                  required
+                  value={newWarehouse.capacity}
+                  onChange={(e) => setNewWarehouse({ ...newWarehouse, capacity: e.target.value })}
+                  className="input-cls"
+                />
+              </Field>
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setShowAddWarehouse(false)}
+                className="rounded-lg border border-slate-700 px-3 py-1.5 text-slate-300"
+              >
+                Cancel
+              </button>
+              <button type="submit" className="rounded-lg bg-indigo-600 px-4 py-1.5 font-medium text-white">
+                Save Warehouse
+              </button>
+            </div>
+          </form>
+        </Modal>
+      )}
+
+      {/* Modal: Add Supplier */}
+      {showAddSupplier && (
+        <Modal title="Add New Supplier" onClose={() => setShowAddSupplier(false)}>
+          <form onSubmit={handleCreateSupplier} className="space-y-3 text-xs">
+            <Field label="Supplier Name">
+              <input
+                required
+                value={newSupplier.name}
+                onChange={(e) => setNewSupplier({ ...newSupplier, name: e.target.value })}
+                placeholder="Acme Wholesale Supply"
+                className="input-cls"
+              />
+            </Field>
+            <div className="grid grid-cols-2 gap-3">
+              <Field label="Email">
+                <input
+                  type="email"
+                  value={newSupplier.email}
+                  onChange={(e) => setNewSupplier({ ...newSupplier, email: e.target.value })}
+                  placeholder="orders@supplier.com"
+                  className="input-cls"
+                />
+              </Field>
+              <Field label="Phone">
+                <input
+                  value={newSupplier.phone}
+                  onChange={(e) => setNewSupplier({ ...newSupplier, phone: e.target.value })}
+                  placeholder="+1-555-0100"
+                  className="input-cls"
+                />
+              </Field>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <Field label="Lead Time (days)">
+                <input
+                  type="number"
+                  min="1"
+                  required
+                  value={newSupplier.lead_time_days}
+                  onChange={(e) => setNewSupplier({ ...newSupplier, lead_time_days: e.target.value })}
+                  className="input-cls"
+                />
+              </Field>
+              <Field label="Reliability (0 - 1)">
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  max="1"
+                  required
+                  value={newSupplier.reliability_score}
+                  onChange={(e) => setNewSupplier({ ...newSupplier, reliability_score: e.target.value })}
+                  className="input-cls"
+                />
+              </Field>
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setShowAddSupplier(false)}
+                className="rounded-lg border border-slate-700 px-3 py-1.5 text-slate-300"
+              >
+                Cancel
+              </button>
+              <button type="submit" className="rounded-lg bg-indigo-600 px-4 py-1.5 font-medium text-white">
+                Save Supplier
+              </button>
+            </div>
+          </form>
+        </Modal>
+      )}
 
       {/* Modal: Add Product */}
       {showAddProduct && (

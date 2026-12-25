@@ -7,7 +7,7 @@ from fastapi import Depends, FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.orm import Session
 
-from database import Base, engine, get_db, SessionLocal
+from database import Base, engine, get_db
 from models import (
     Warehouse,
     Supplier,
@@ -35,7 +35,6 @@ from schemas import (
     PurchaseOrderStatusUpdate,
     QueryRequest,
 )
-from seed import seed_database
 from ml_engine import (
     forecast_product_demand,
     aggregate_demand_forecast,
@@ -53,11 +52,6 @@ def _utcnow() -> datetime:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     Base.metadata.create_all(bind=engine)
-    db = SessionLocal()
-    try:
-        seed_database(db)
-    finally:
-        db.close()
     yield
 
 

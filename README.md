@@ -19,7 +19,7 @@ A lightweight, **zero external API** AI-powered ERP for small & medium retail/wh
 cd backend
 .\.venv\Scripts\uvicorn.exe main:app --reload --port 8000
 ```
-On first launch, `erp.db` is automatically created and seeded with 90 days of realistic multi-warehouse SMB data (including stockout risks and anomalies).
+On first launch, an empty `erp.db` SQLite database is created automatically. Use the dashboard to add your warehouses, suppliers, products, and stock movements.
 
 ### 2. Start the Frontend (Next.js)
 ```powershell
