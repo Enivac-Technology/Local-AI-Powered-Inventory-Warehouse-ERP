@@ -44,6 +44,7 @@ import { OfflineQueryBar } from "@/components/OfflineQueryBar";
 type TabId = "overview" | "inventory" | "forecast" | "intelligence" | "operations";
 
 export default function ErpApp() {
+  const [mounted, setMounted] = useState(false);
   const [activeTab, setActiveTab] = useState<TabId>("overview");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -171,6 +172,7 @@ export default function ErpApp() {
   }, []);
 
   useEffect(() => {
+    setMounted(true);
     loadAll();
   }, [loadAll]);
 
@@ -315,6 +317,14 @@ export default function ErpApp() {
     },
     { id: "operations", label: "Warehouses & POs", icon: <WarehouseIcon className="h-4 w-4" /> },
   ];
+
+  if (!mounted) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-[#090d16] text-sm text-slate-400">
+        Loading Enivac ERP...
+      </div>
+    );
+  }
 
   return (
     <div className="flex min-h-screen bg-[#090d16] text-slate-200">
@@ -1660,21 +1670,6 @@ export default function ErpApp() {
           </form>
         </Modal>
       )}
-
-      <style jsx global>{`
-        .input-cls {
-          width: 100%;
-          border-radius: 0.6rem;
-          border: 1px solid #334155;
-          background-color: #0f172a;
-          padding: 0.45rem 0.65rem;
-          color: #f1f5f9;
-          outline: none;
-        }
-        .input-cls:focus {
-          border-color: #6366f1;
-        }
-      `}</style>
     </div>
   );
 }

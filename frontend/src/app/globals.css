@@ -27,3 +27,16 @@ body {
 ::-webkit-scrollbar-thumb:hover {
   background: #475569;
 }
+
+.input-cls {
+  width: 100%;
+  border-radius: 0.6rem;
+  border: 1px solid #334155;
+  background-color: #0f172a;
+  padding: 0.45rem 0.65rem;
+  color: #f1f5f9;
+  outline: none;
+}
+.input-cls:focus {
+  border-color: #6366f1;
+}
