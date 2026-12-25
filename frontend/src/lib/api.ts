@@ -27,14 +27,32 @@ export interface DashboardKPIs {
   total_units: number;
   total_inventory_value: number;
   total_retail_value: number;
+  potential_gross_margin: number;
+  avg_margin_pct: number;
   warehouses_count: number;
+  suppliers_count: number;
   open_purchase_orders: number;
+  recent_movements_7d: number;
   critical_stockout_risks: number;
   warning_stockout_risks: number;
   predicted_14d_units: number;
   predicted_30d_units: number;
   anomalies_detected: number;
   high_severity_anomalies: number;
+}
+
+export interface CategoryBreakdown {
+  category: string;
+  sku_count: number;
+  total_units: number;
+  inventory_value: number;
+  retail_value: number;
+}
+
+export interface StockHealth {
+  healthy: number;
+  warning: number;
+  critical: number;
 }
 
 export interface ForecastPoint {
@@ -205,6 +223,9 @@ export interface PurchaseOrder {
 
 export interface DashboardOverview {
   kpis: DashboardKPIs;
+  stock_health: StockHealth;
+  category_breakdown: CategoryBreakdown[];
+  warehouse_summary: Warehouse[];
   aggregate_forecast: ForecastResponse;
   urgent_reorders: ReorderRec[];
   recent_anomalies: AnomalyItem[];

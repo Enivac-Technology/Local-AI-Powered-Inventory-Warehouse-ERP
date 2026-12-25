@@ -18,6 +18,11 @@ import {
   ArrowRightLeft,
   Layers,
   X,
+  DollarSign,
+  BarChart3,
+  Activity,
+  PieChart as PieChartIcon,
+  Sparkles,
 } from "lucide-react";
 import {
   api,
@@ -33,6 +38,7 @@ import {
   type ForecastResponse,
 } from "@/lib/api";
 import { ForecastChart } from "@/components/ForecastChart";
+import { CategoryValueChart } from "@/components/CategoryValueChart";
 import { OfflineQueryBar } from "@/components/OfflineQueryBar";
 
 type TabId = "overview" | "inventory" | "forecast" | "intelligence" | "operations";
@@ -313,14 +319,19 @@ export default function ErpApp() {
   return (
     <div className="flex min-h-screen bg-[#090d16] text-slate-200">
       {/* Sidebar */}
-      <aside className="hidden w-64 shrink-0 flex-col border-r border-slate-800/80 bg-[#0c1220] md:flex">
-        <div className="flex items-center gap-2.5 border-b border-slate-800/80 px-5 py-5">
-          <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-500 to-cyan-500 text-white shadow-lg shadow-indigo-500/20">
+      <aside className="hidden w-64 shrink-0 flex-col border-r border-slate-800/80 bg-[#0b111e] md:flex">
+        <div className="flex items-center gap-3 border-b border-slate-800/80 px-5 py-5">
+          <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-500 via-violet-500 to-cyan-400 text-white shadow-lg shadow-indigo-500/30 ring-1 ring-white/15">
             <Cpu className="h-5 w-5" />
           </div>
           <div>
-            <div className="text-sm font-bold tracking-tight text-white">NexusERP</div>
-            <div className="text-[11px] text-emerald-400">100% Local ML • No API</div>
+            <div className="flex items-center gap-1.5 text-base font-extrabold tracking-tight text-white">
+              Enivac <span className="bg-gradient-to-r from-indigo-400 to-cyan-300 bg-clip-text text-transparent">ERP</span>
+            </div>
+            <div className="flex items-center gap-1 text-[11px] font-medium text-emerald-400">
+              <span className="inline-block h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse" />
+              Local AI • Zero APIs
+            </div>
           </div>
         </div>
 
@@ -372,23 +383,35 @@ export default function ErpApp() {
       {/* Main Content */}
       <div className="flex min-w-0 flex-1 flex-col">
         {/* Top Header */}
-        <header className="sticky top-0 z-20 border-b border-slate-800/80 bg-[#090d16]/90 px-4 py-4 backdrop-blur md:px-8">
+        <header className="sticky top-0 z-20 border-b border-slate-800/80 bg-[#090d16]/85 px-4 py-4 backdrop-blur-xl md:px-8">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
-              <h1 className="text-lg font-bold text-white">Inventory & Warehouse AI ERP</h1>
-              <p className="text-xs text-slate-400">SMB Retail & Wholesale Operations • Local Predictive Analytics</p>
+              <div className="flex items-center gap-2.5">
+                <h1 className="text-xl font-bold tracking-tight text-white">Enivac ERP Command Center</h1>
+                <span className="hidden rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-emerald-300 sm:inline-flex items-center gap-1">
+                  <Sparkles className="h-3 w-3" /> Local ML Active
+                </span>
+              </div>
+              <p className="text-xs text-slate-400">Real-Time Inventory, Multi-Warehouse Operations & Offline Predictive Intelligence</p>
             </div>
             <div className="flex items-center gap-2">
               <button
+                onClick={() => setShowAddWarehouse(true)}
+                className="hidden items-center gap-1.5 rounded-lg border border-slate-700/80 bg-slate-900/90 px-3 py-1.5 text-xs font-medium text-slate-200 hover:border-slate-600 hover:bg-slate-800 sm:flex"
+              >
+                <WarehouseIcon className="h-3.5 w-3.5 text-indigo-400" />
+                + Warehouse
+              </button>
+              <button
                 onClick={() => setShowMoveModal(true)}
-                className="flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800"
+                className="flex items-center gap-1.5 rounded-lg border border-slate-700/80 bg-slate-900/90 px-3 py-1.5 text-xs font-medium text-slate-200 hover:border-slate-600 hover:bg-slate-800"
               >
                 <ArrowRightLeft className="h-3.5 w-3.5 text-cyan-400" />
                 Record Movement
               </button>
               <button
                 onClick={() => setShowAddProduct(true)}
-                className="flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-indigo-500"
+                className="flex items-center gap-1.5 rounded-lg bg-gradient-to-r from-indigo-600 to-cyan-600 px-3.5 py-1.5 text-xs font-semibold text-white shadow-md shadow-indigo-500/20 hover:from-indigo-500 hover:to-cyan-500"
               >
                 <Plus className="h-3.5 w-3.5" />
                 Add Product
@@ -446,81 +469,220 @@ export default function ErpApp() {
               {/* TAB 1: OVERVIEW */}
               {activeTab === "overview" && overview && (
                 <div className="space-y-6">
-                  {overview.kpis.total_skus === 0 && (
-                    <div className="rounded-2xl border border-indigo-500/30 bg-indigo-950/20 p-5">
-                      <h2 className="text-sm font-semibold text-white">Welcome to NexusERP (Clean Database)</h2>
-                      <p className="mt-1 text-xs text-slate-300">
-                        Start by adding your first warehouse, supplier, and product. As you record stock movements, the local scikit-learn ML models will automatically generate demand forecasts, reorder alerts, and anomaly scores.
-                      </p>
-                      <div className="mt-3 flex flex-wrap gap-2">
-                        <button
+                  {/* Guided Setup Stepper (shown until first warehouse, supplier, product & movement exist) */}
+                  {(overview.kpis.warehouses_count === 0 ||
+                    overview.kpis.suppliers_count === 0 ||
+                    overview.kpis.total_skus === 0) && (
+                    <div className="relative overflow-hidden rounded-2xl border border-indigo-500/30 bg-gradient-to-br from-indigo-950/50 via-[#0e1525] to-cyan-950/30 p-6 shadow-xl">
+                      <div className="flex flex-wrap items-start justify-between gap-4">
+                        <div>
+                          <span className="inline-flex items-center gap-1.5 rounded-full bg-indigo-500/20 px-2.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-indigo-300">
+                            Quick Setup Guide
+                          </span>
+                          <h2 className="mt-2 text-lg font-bold text-white">Welcome to Enivac ERP</h2>
+                          <p className="mt-1 max-w-2xl text-xs leading-relaxed text-slate-300">
+                            Your local database is clean and ready for live business operations. Complete these 4 quick steps and the offline scikit-learn engine will automatically compute demand forecasts, safety stocks, ABC/XYZ tiers, and anomaly alerts.
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                        <SetupStepCard
+                          step="01"
+                          title="Add Warehouse"
+                          done={overview.kpis.warehouses_count > 0}
+                          desc={overview.kpis.warehouses_count > 0 ? `${overview.kpis.warehouses_count} active` : "Create storage location"}
                           onClick={() => setShowAddWarehouse(true)}
-                          className="rounded-lg border border-indigo-500/40 bg-indigo-600/20 px-3 py-1.5 text-xs font-medium text-indigo-200 hover:bg-indigo-600/30"
-                        >
-                          1. Add Warehouse
-                        </button>
-                        <button
+                        />
+                        <SetupStepCard
+                          step="02"
+                          title="Add Supplier"
+                          done={overview.kpis.suppliers_count > 0}
+                          desc={overview.kpis.suppliers_count > 0 ? `${overview.kpis.suppliers_count} configured` : "Set vendor lead times"}
                           onClick={() => setShowAddSupplier(true)}
-                          className="rounded-lg border border-indigo-500/40 bg-indigo-600/20 px-3 py-1.5 text-xs font-medium text-indigo-200 hover:bg-indigo-600/30"
-                        >
-                          2. Add Supplier
-                        </button>
-                        <button
+                        />
+                        <SetupStepCard
+                          step="03"
+                          title="Add Product SKU"
+                          done={overview.kpis.total_skus > 0}
+                          desc={overview.kpis.total_skus > 0 ? `${overview.kpis.total_skus} SKUs tracked` : "Add catalog items"}
                           onClick={() => setShowAddProduct(true)}
-                          className="rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-indigo-500"
-                        >
-                          3. Add Product
-                        </button>
+                        />
+                        <SetupStepCard
+                          step="04"
+                          title="Record Movement"
+                          done={overview.kpis.recent_movements_7d > 0}
+                          desc={overview.kpis.recent_movements_7d > 0 ? `${overview.kpis.recent_movements_7d} logged (7d)` : "Log IN/OUT sales"}
+                          onClick={() => setShowMoveModal(true)}
+                        />
                       </div>
                     </div>
                   )}
 
-                  {/* KPI Cards */}
-                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+                  {/* 6 Rich Executive KPI Cards */}
+                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">
                     <KpiCard
-                      label="Total Inventory Value"
+                      label="Inventory Cost Value"
                       value={`$${overview.kpis.total_inventory_value.toLocaleString()}`}
-                      sub={`Retail Value: $${overview.kpis.total_retail_value.toLocaleString()} (${overview.kpis.total_units.toLocaleString()} units)`}
+                      sub={`${overview.kpis.total_units.toLocaleString()} units across ${overview.kpis.total_skus} active SKUs`}
                       accent="cyan"
+                      icon={<DollarSign className="h-4 w-4 text-cyan-400" />}
                     />
                     <KpiCard
-                      label="Stockout Risk Alerts"
-                      value={`${overview.kpis.critical_stockout_risks} Critical`}
-                      sub={`${overview.kpis.warning_stockout_risks} additional SKUs on warning`}
-                      accent="rose"
+                      label="Est. Retail Value & Gross Margin"
+                      value={`$${overview.kpis.total_retail_value.toLocaleString()}`}
+                      sub={`Potential Margin: $${overview.kpis.potential_gross_margin.toLocaleString()} (${overview.kpis.avg_margin_pct}%)`}
+                      accent="emerald"
+                      icon={<BarChart3 className="h-4 w-4 text-emerald-400" />}
                     />
                     <KpiCard
-                      label="14-Day Predicted Demand"
+                      label="14-Day ML Demand Forecast"
                       value={`${Math.round(overview.kpis.predicted_14d_units).toLocaleString()} units`}
-                      sub={`30-Day ML Forecast: ${Math.round(overview.kpis.predicted_30d_units).toLocaleString()} units`}
+                      sub={`30-Day Projection: ${Math.round(overview.kpis.predicted_30d_units).toLocaleString()} units (Ridge ML)`}
                       accent="indigo"
+                      icon={<TrendingUp className="h-4 w-4 text-indigo-400" />}
                     />
                     <KpiCard
-                      label="ML Anomalies Detected"
+                      label="Stockout Risk Monitor"
+                      value={`${overview.kpis.critical_stockout_risks} Critical`}
+                      sub={`${overview.kpis.warning_stockout_risks} warning SKUs • ${overview.stock_health.healthy} healthy`}
+                      accent="rose"
+                      icon={<AlertTriangle className="h-4 w-4 text-rose-400" />}
+                    />
+                    <KpiCard
+                      label="Anomaly & Shrinkage Shield"
                       value={`${overview.kpis.anomalies_detected} Flagged`}
-                      sub={`${overview.kpis.high_severity_anomalies} high-severity (IsolationForest)`}
+                      sub={`${overview.kpis.high_severity_anomalies} high-severity (Local IsolationForest)`}
                       accent="amber"
+                      icon={<ShieldAlert className="h-4 w-4 text-amber-400" />}
+                    />
+                    <KpiCard
+                      label="Operations Pulse"
+                      value={`${overview.kpis.warehouses_count} Warehouses`}
+                      sub={`${overview.kpis.open_purchase_orders} open POs • ${overview.kpis.suppliers_count} suppliers • ${overview.kpis.recent_movements_7d} moves (7d)`}
+                      accent="violet"
+                      icon={<Activity className="h-4 w-4 text-violet-400" />}
                     />
                   </div>
 
-                  {/* Aggregate Forecast Chart */}
-                  <div className="rounded-2xl border border-slate-800 bg-[#0e1525] p-5">
-                    <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-                      <div>
-                        <h2 className="text-base font-semibold text-white">Aggregate Demand Forecast (All SKUs)</h2>
-                        <p className="text-xs text-slate-400">
-                          {overview.aggregate_forecast.model_name} • MAE: {overview.aggregate_forecast.summary.model_mae} units/day
-                        </p>
+                  {/* Main Analytics Row: Demand Forecast (8 cols) + Category & Health (4 cols) */}
+                  <div className="grid grid-cols-1 gap-6 xl:grid-cols-12">
+                    <div className="rounded-2xl border border-slate-800/90 bg-[#0e1525] p-5 shadow-lg xl:col-span-8">
+                      <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <h2 className="text-base font-semibold text-white">Aggregate Demand Forecast (All SKUs)</h2>
+                          <p className="text-xs text-slate-400">
+                            {overview.aggregate_forecast.model_name} • MAE: {overview.aggregate_forecast.summary.model_mae} units/day
+                          </p>
+                        </div>
+                        <TrendBadge trend={overview.aggregate_forecast.summary.trend_direction} />
                       </div>
-                      <TrendBadge trend={overview.aggregate_forecast.summary.trend_direction} />
+                      <ForecastChart data={overview.aggregate_forecast} height={310} />
                     </div>
-                    <ForecastChart data={overview.aggregate_forecast} height={310} />
+
+                    <div className="flex flex-col justify-between rounded-2xl border border-slate-800/90 bg-[#0e1525] p-5 shadow-lg xl:col-span-4">
+                      <div>
+                        <div className="mb-3 flex items-center justify-between">
+                          <h2 className="flex items-center gap-2 text-sm font-semibold text-white">
+                            <PieChartIcon className="h-4 w-4 text-indigo-400" />
+                            Inventory Value by Category
+                          </h2>
+                          <span className="text-[11px] text-slate-500">Cost Basis</span>
+                        </div>
+                        <CategoryValueChart data={overview.category_breakdown} />
+                      </div>
+
+                      {/* Stock Health Breakdown Bar */}
+                      <div className="mt-5 border-t border-slate-800/80 pt-4">
+                        <div className="mb-2 flex items-center justify-between text-xs">
+                          <span className="font-semibold text-slate-200">Catalog Stock Health</span>
+                          <span className="text-[11px] text-slate-400">{overview.kpis.total_skus} SKUs</span>
+                        </div>
+                        {overview.kpis.total_skus > 0 ? (
+                          <>
+                            <div className="flex h-2.5 w-full overflow-hidden rounded-full bg-slate-800">
+                              <div
+                                className="bg-emerald-500"
+                                style={{
+                                  width: `${(overview.stock_health.healthy / overview.kpis.total_skus) * 100}%`,
+                                }}
+                              />
+                              <div
+                                className="bg-amber-400"
+                                style={{
+                                  width: `${(overview.stock_health.warning / overview.kpis.total_skus) * 100}%`,
+                                }}
+                              />
+                              <div
+                                className="bg-rose-500"
+                                style={{
+                                  width: `${(overview.stock_health.critical / overview.kpis.total_skus) * 100}%`,
+                                }}
+                              />
+                            </div>
+                            <div className="mt-2 flex items-center justify-between text-[11px]">
+                              <span className="text-emerald-400">Healthy: {overview.stock_health.healthy}</span>
+                              <span className="text-amber-300">Warning: {overview.stock_health.warning}</span>
+                              <span className="text-rose-400">Critical: {overview.stock_health.critical}</span>
+                            </div>
+                          </>
+                        ) : (
+                          <div className="text-[11px] text-slate-500">No SKUs tracked yet.</div>
+                        )}
+                      </div>
+                    </div>
                   </div>
 
-                  {/* Action Panels */}
-                  <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+                  {/* 3-Column Operational Insights Row */}
+                  <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
+                    {/* Warehouse Utilization Live Widget */}
+                    <div className="rounded-2xl border border-slate-800/90 bg-[#0e1525] p-5 shadow-lg">
+                      <div className="mb-4 flex items-center justify-between">
+                        <h3 className="flex items-center gap-2 text-sm font-semibold text-white">
+                          <WarehouseIcon className="h-4 w-4 text-cyan-400" />
+                          Warehouse Utilization
+                        </h3>
+                        <button
+                          onClick={() => setActiveTab("operations")}
+                          className="text-xs font-medium text-indigo-400 hover:text-indigo-300"
+                        >
+                          Manage →
+                        </button>
+                      </div>
+                      {overview.warehouse_summary.length === 0 ? (
+                        <div className="rounded-xl border border-dashed border-slate-800 p-5 text-center text-xs text-slate-500">
+                          No warehouses added yet.
+                        </div>
+                      ) : (
+                        <div className="space-y-3.5">
+                          {overview.warehouse_summary.map((wh) => (
+                            <div key={wh.id} className="rounded-xl border border-slate-800/80 bg-slate-950/60 p-3">
+                              <div className="flex items-center justify-between text-xs">
+                                <span className="font-semibold text-white">{wh.name}</span>
+                                <span className="font-mono text-[11px] text-cyan-300">
+                                  ${wh.total_value.toLocaleString()}
+                                </span>
+                              </div>
+                              <div className="mt-1.5 h-2 w-full overflow-hidden rounded-full bg-slate-800">
+                                <div
+                                  className="h-full rounded-full bg-gradient-to-r from-indigo-500 to-cyan-400"
+                                  style={{ width: `${Math.min(100, wh.utilization_pct)}%` }}
+                                />
+                              </div>
+                              <div className="mt-1.5 flex items-center justify-between text-[11px] text-slate-400">
+                                <span>
+                                  {wh.total_units.toLocaleString()} / {wh.capacity.toLocaleString()} units
+                                </span>
+                                <span>{wh.utilization_pct}% full</span>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
                     {/* Urgent Stockouts */}
-                    <div className="rounded-2xl border border-slate-800 bg-[#0e1525] p-5">
+                    <div className="rounded-2xl border border-slate-800/90 bg-[#0e1525] p-5 shadow-lg">
                       <div className="mb-4 flex items-center justify-between">
                         <h3 className="flex items-center gap-2 text-sm font-semibold text-white">
                           <AlertTriangle className="h-4 w-4 text-rose-400" />
@@ -533,41 +695,46 @@ export default function ErpApp() {
                           View all →
                         </button>
                       </div>
-                      <div className="space-y-3">
-                        {overview.urgent_reorders.map((rec) => (
-                          <div
-                            key={rec.product_id}
-                            className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-800/90 bg-slate-950/60 p-3"
-                          >
-                            <div>
-                              <div className="flex items-center gap-2">
-                                <span className="text-xs font-bold text-white">{rec.product_name}</span>
-                                <RiskBadge risk={rec.risk_level} />
-                              </div>
-                              <div className="mt-1 text-[11px] text-slate-400">
-                                Stock: <strong className="text-slate-200">{rec.current_stock}</strong> • Stockout in{" "}
-                                <strong className="text-rose-300">{rec.days_until_stockout}d</strong> (Lead time:{" "}
-                                {rec.lead_time_days}d)
-                              </div>
-                            </div>
-                            <button
-                              onClick={() => handleAutoPO(rec.product_id, rec.product_name)}
-                              className="flex items-center gap-1.5 rounded-lg bg-indigo-600/90 px-2.5 py-1.5 text-xs font-medium text-white hover:bg-indigo-500"
+                      {overview.urgent_reorders.length === 0 ? (
+                        <div className="rounded-xl border border-dashed border-slate-800 p-5 text-center text-xs text-slate-500">
+                          All tracked SKUs are healthy or awaiting demand history.
+                        </div>
+                      ) : (
+                        <div className="space-y-3">
+                          {overview.urgent_reorders.map((rec) => (
+                            <div
+                              key={rec.product_id}
+                              className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800/90 bg-slate-950/60 p-3"
                             >
-                              <ShoppingCart className="h-3.5 w-3.5" />
-                              PO +{rec.recommended_order_qty}
-                            </button>
-                          </div>
-                        ))}
-                      </div>
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-2">
+                                  <span className="truncate text-xs font-bold text-white">{rec.product_name}</span>
+                                  <RiskBadge risk={rec.risk_level} />
+                                </div>
+                                <div className="mt-1 text-[11px] text-slate-400">
+                                  Stock: <strong className="text-slate-200">{rec.current_stock}</strong> • Out in{" "}
+                                  <strong className="text-rose-300">{rec.days_until_stockout}d</strong>
+                                </div>
+                              </div>
+                              <button
+                                onClick={() => handleAutoPO(rec.product_id, rec.product_name)}
+                                className="flex items-center gap-1 rounded-lg bg-indigo-600/90 px-2.5 py-1.5 text-[11px] font-medium text-white hover:bg-indigo-500"
+                              >
+                                <ShoppingCart className="h-3 w-3" />
+                                PO +{rec.recommended_order_qty}
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      )}
                     </div>
 
                     {/* Recent Anomalies */}
-                    <div className="rounded-2xl border border-slate-800 bg-[#0e1525] p-5">
+                    <div className="rounded-2xl border border-slate-800/90 bg-[#0e1525] p-5 shadow-lg">
                       <div className="mb-4 flex items-center justify-between">
                         <h3 className="flex items-center gap-2 text-sm font-semibold text-white">
                           <ShieldAlert className="h-4 w-4 text-amber-400" />
-                          IsolationForest Anomaly Alerts
+                          IsolationForest Anomalies
                         </h3>
                         <button
                           onClick={() => setActiveTab("intelligence")}
@@ -576,36 +743,40 @@ export default function ErpApp() {
                           Inspect all →
                         </button>
                       </div>
-                      <div className="space-y-3">
-                        {overview.recent_anomalies.map((a) => (
-                          <div
-                            key={a.movement_id}
-                            className="rounded-xl border border-slate-800/90 bg-slate-950/60 p-3"
-                          >
-                            <div className="flex items-center justify-between gap-2">
-                              <span className="text-xs font-semibold text-white">
-                                {a.product_name} <span className="text-slate-500">({a.sku})</span>
-                              </span>
-                              <span
-                                className={`rounded px-2 py-0.5 text-[10px] font-bold ${
-                                  a.severity === "HIGH"
-                                    ? "bg-rose-500/20 text-rose-300"
-                                    : "bg-amber-500/20 text-amber-300"
-                                }`}
-                              >
-                                {a.severity} • Score {a.anomaly_score}
-                              </span>
+                      {overview.recent_anomalies.length === 0 ? (
+                        <div className="rounded-xl border border-dashed border-slate-800 p-5 text-center text-xs text-slate-500">
+                          No anomalies detected yet. IsolationForest activates automatically after 10+ movements.
+                        </div>
+                      ) : (
+                        <div className="space-y-3">
+                          {overview.recent_anomalies.map((a) => (
+                            <div
+                              key={a.movement_id}
+                              className="rounded-xl border border-slate-800/90 bg-slate-950/60 p-3"
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="truncate text-xs font-semibold text-white">
+                                  {a.product_name}
+                                </span>
+                                <span
+                                  className={`shrink-0 rounded px-2 py-0.5 text-[10px] font-bold ${
+                                    a.severity === "HIGH"
+                                      ? "bg-rose-500/20 text-rose-300"
+                                      : "bg-amber-500/20 text-amber-300"
+                                  }`}
+                                >
+                                  {a.severity} • {a.anomaly_score}
+                                </span>
+                              </div>
+                              <p className="mt-1 text-[11px] leading-relaxed text-slate-300">{a.explanation}</p>
+                              <div className="mt-1.5 flex items-center justify-between text-[10px] text-slate-500">
+                                <span>{a.warehouse_name}</span>
+                                <span>Impact: ${a.impact_value.toLocaleString()}</span>
+                              </div>
                             </div>
-                            <p className="mt-1 text-xs text-slate-300">{a.explanation}</p>
-                            <div className="mt-1.5 flex items-center justify-between text-[11px] text-slate-500">
-                              <span>
-                                {a.warehouse_name} • Ref: {a.reference}
-                              </span>
-                              <span>Impact: ${a.impact_value.toLocaleString()}</span>
-                            </div>
-                          </div>
-                        ))}
-                      </div>
+                          ))}
+                        </div>
+                      )}
                     </div>
                   </div>
                 </div>
@@ -1507,31 +1678,80 @@ function KpiCard({
   value,
   sub,
   accent,
+  icon,
 }: {
   label: string;
   value: string;
   sub: string;
-  accent: "cyan" | "rose" | "indigo" | "amber";
+  accent: "cyan" | "emerald" | "rose" | "indigo" | "amber" | "violet";
+  icon: React.ReactNode;
 }) {
-  const ring = {
-    cyan: "border-cyan-500/20",
-    rose: "border-rose-500/20",
-    indigo: "border-indigo-500/20",
-    amber: "border-amber-500/20",
+  const styles = {
+    cyan: "border-cyan-500/25 hover:border-cyan-400/40 from-cyan-500/10",
+    emerald: "border-emerald-500/25 hover:border-emerald-400/40 from-emerald-500/10",
+    rose: "border-rose-500/25 hover:border-rose-400/40 from-rose-500/10",
+    indigo: "border-indigo-500/25 hover:border-indigo-400/40 from-indigo-500/10",
+    amber: "border-amber-500/25 hover:border-amber-400/40 from-amber-500/10",
+    violet: "border-violet-500/25 hover:border-violet-400/40 from-violet-500/10",
   }[accent];
   const valColor = {
     cyan: "text-cyan-300",
+    emerald: "text-emerald-300",
     rose: "text-rose-300",
     indigo: "text-indigo-300",
     amber: "text-amber-300",
+    violet: "text-violet-300",
   }[accent];
 
   return (
-    <div className={`rounded-2xl border ${ring} bg-[#0e1525] p-5`}>
-      <div className="text-xs font-medium text-slate-400">{label}</div>
-      <div className={`mt-2 text-2xl font-bold tracking-tight ${valColor}`}>{value}</div>
+    <div
+      className={`rounded-2xl border bg-gradient-to-br ${styles} via-[#0e1525] to-[#0e1525] p-5 shadow-lg transition`}
+    >
+      <div className="flex items-center justify-between">
+        <div className="text-xs font-medium text-slate-400">{label}</div>
+        <div className="flex h-8 w-8 items-center justify-center rounded-xl border border-slate-800 bg-slate-950/70">
+          {icon}
+        </div>
+      </div>
+      <div className={`mt-2.5 text-2xl font-bold tracking-tight ${valColor}`}>{value}</div>
       <div className="mt-1.5 text-[11px] text-slate-400">{sub}</div>
     </div>
+  );
+}
+
+function SetupStepCard({
+  step,
+  title,
+  desc,
+  done,
+  onClick,
+}: {
+  step: string;
+  title: string;
+  desc: string;
+  done: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      onClick={onClick}
+      className={`flex flex-col items-start rounded-xl border p-3.5 text-left transition ${
+        done
+          ? "border-emerald-500/30 bg-emerald-950/20 hover:bg-emerald-950/30"
+          : "border-slate-800 bg-slate-950/60 hover:border-indigo-500/50 hover:bg-slate-900"
+      }`}
+    >
+      <div className="flex w-full items-center justify-between">
+        <span className="font-mono text-[10px] font-bold text-indigo-400">STEP {step}</span>
+        {done ? (
+          <CheckCircle2 className="h-4 w-4 text-emerald-400" />
+        ) : (
+          <Plus className="h-3.5 w-3.5 text-slate-500" />
+        )}
+      </div>
+      <div className="mt-1.5 text-xs font-semibold text-white">{title}</div>
+      <div className="mt-0.5 text-[11px] text-slate-400">{desc}</div>
+    </button>
   );
 }
 

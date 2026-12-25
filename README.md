@@ -1,4 +1,4 @@
-# NexusERP — 100% Local AI Inventory & Warehouse ERP
+# Enivac ERP — 100% Local AI Inventory & Warehouse ERP
 
 A lightweight, **zero external API** AI-powered ERP for small & medium retail/wholesale businesses.
 

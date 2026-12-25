@@ -56,7 +56,7 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(
-    title="Local AI Inventory & Warehouse ERP",
+    title="Enivac ERP — Local AI Inventory & Warehouse",
     description="100% Local ML-powered ERP (zero external APIs) built with FastAPI + scikit-learn.",
     version="1.0.0",
     lifespan=lifespan,
@@ -163,16 +163,62 @@ def health_check():
 def dashboard_overview(db: Session = Depends(get_db)):
     products = db.query(Product).all()
     warehouses = db.query(Warehouse).all()
+    suppliers_count = db.query(Supplier).count()
     open_pos = db.query(PurchaseOrder).filter(PurchaseOrder.status.in_(["DRAFT", "ORDERED"])).count()
+    seven_days_ago = _utcnow() - timedelta(days=7)
+    recent_movements_7d = db.query(StockMovement).filter(StockMovement.created_at >= seven_days_ago).count()
 
     total_units = 0
     total_inventory_value = 0.0
     total_retail_value = 0.0
+    cat_map = {}
+    stock_health = {"healthy": 0, "warning": 0, "critical": 0}
+
     for p in products:
         qty = sum(l.quantity_on_hand for l in p.inventory_levels)
+        inv_val = qty * p.unit_cost
+        ret_val = qty * p.selling_price
         total_units += qty
-        total_inventory_value += qty * p.unit_cost
-        total_retail_value += qty * p.selling_price
+        total_inventory_value += inv_val
+        total_retail_value += ret_val
+
+        if qty <= p.safety_stock:
+            stock_health["critical"] += 1
+        elif qty <= p.reorder_point:
+            stock_health["warning"] += 1
+        else:
+            stock_health["healthy"] += 1
+
+        entry = cat_map.setdefault(
+            p.category,
+            {"category": p.category, "sku_count": 0, "total_units": 0, "inventory_value": 0.0, "retail_value": 0.0},
+        )
+        entry["sku_count"] += 1
+        entry["total_units"] += qty
+        entry["inventory_value"] = round(entry["inventory_value"] + inv_val, 2)
+        entry["retail_value"] = round(entry["retail_value"] + ret_val, 2)
+
+    category_breakdown = sorted(cat_map.values(), key=lambda x: x["inventory_value"], reverse=True)
+
+    warehouse_summary = []
+    for wh in warehouses:
+        wh_units = sum(l.quantity_on_hand for l in wh.inventory_levels)
+        wh_val = sum(l.quantity_on_hand * (l.product.unit_cost if l.product else 0.0) for l in wh.inventory_levels)
+        warehouse_summary.append(
+            {
+                "id": wh.id,
+                "name": wh.name,
+                "code": wh.code,
+                "location": wh.location,
+                "total_units": wh_units,
+                "capacity": wh.capacity,
+                "utilization_pct": round((wh_units / max(wh.capacity, 1)) * 100.0, 1),
+                "total_value": round(wh_val, 2),
+            }
+        )
+
+    potential_gross_margin = round(total_retail_value - total_inventory_value, 2)
+    avg_margin_pct = round((potential_gross_margin / total_retail_value) * 100.0, 1) if total_retail_value > 0 else 0.0
 
     recs = compute_reorder_recommendations(db)
     critical_count = sum(1 for r in recs if r["risk_level"] == "CRITICAL")
@@ -186,8 +232,12 @@ def dashboard_overview(db: Session = Depends(get_db)):
             "total_units": total_units,
             "total_inventory_value": round(total_inventory_value, 2),
             "total_retail_value": round(total_retail_value, 2),
+            "potential_gross_margin": potential_gross_margin,
+            "avg_margin_pct": avg_margin_pct,
             "warehouses_count": len(warehouses),
+            "suppliers_count": suppliers_count,
             "open_purchase_orders": open_pos,
+            "recent_movements_7d": recent_movements_7d,
             "critical_stockout_risks": critical_count,
             "warning_stockout_risks": warning_count,
             "predicted_14d_units": agg_forecast["summary"]["predicted_14d"],
@@ -195,6 +245,9 @@ def dashboard_overview(db: Session = Depends(get_db)):
             "anomalies_detected": len(anomalies),
             "high_severity_anomalies": sum(1 for a in anomalies if a["severity"] == "HIGH"),
         },
+        "stock_health": stock_health,
+        "category_breakdown": category_breakdown,
+        "warehouse_summary": warehouse_summary,
         "aggregate_forecast": agg_forecast,
         "urgent_reorders": [r for r in recs if r["risk_level"] in ("CRITICAL", "WARNING")][:6],
         "recent_anomalies": anomalies[:5],

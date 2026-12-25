@@ -2,8 +2,8 @@ import type { Metadata } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "NexusERP Local AI — Inventory & Warehouse Intelligence",
-  description: "100% offline local ML-powered ERP for small & medium businesses. Zero external APIs.",
+  title: "Enivac ERP — Local AI Inventory & Warehouse Intelligence",
+  description: "100% offline local ML-powered ERP by Enivac Technology. Zero external APIs.",
 };
 
 export default function RootLayout({
