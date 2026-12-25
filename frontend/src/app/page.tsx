@@ -459,6 +459,12 @@ export default function ErpApp() {
             <div className="rounded-2xl border border-rose-500/40 bg-rose-950/30 p-6 text-sm text-rose-200">
               <div className="font-semibold">Backend Connection Error</div>
               <p className="mt-1 text-rose-300/90">{error}</p>
+              <button
+                onClick={loadAll}
+                className="mt-4 inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-indigo-500"
+              >
+                <RefreshCw className="h-3.5 w-3.5" /> Retry Connection
+              </button>
             </div>
           ) : loading && !overview ? (
             <div className="flex h-64 items-center justify-center text-sm text-slate-400">
