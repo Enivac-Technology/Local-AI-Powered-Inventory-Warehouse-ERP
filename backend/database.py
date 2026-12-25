@@ -1,15 +1,21 @@
 import os
+from pathlib import Path
 from sqlalchemy import create_engine
 from sqlalchemy.orm import declarative_base, sessionmaker
 from dotenv import load_dotenv
 
+_ROOT = Path(__file__).resolve().parent.parent
+load_dotenv(_ROOT / ".env.local")
+load_dotenv(_ROOT / ".env")
 load_dotenv()
 
 DATABASE_URL = os.getenv("DATABASE_URL", "sqlite:///./erp.db")
 
-# Render / Heroku / some cloud providers use postgres:// which SQLAlchemy 2.x expects as postgresql://
+# Normalize postgres:// or bare postgresql:// to use psycopg (v3) driver automatically
 if DATABASE_URL.startswith("postgres://"):
-    DATABASE_URL = DATABASE_URL.replace("postgres://", "postgresql://", 1)
+    DATABASE_URL = DATABASE_URL.replace("postgres://", "postgresql+psycopg://", 1)
+elif DATABASE_URL.startswith("postgresql://"):
+    DATABASE_URL = DATABASE_URL.replace("postgresql://", "postgresql+psycopg://", 1)
 
 connect_args = {"check_same_thread": False} if DATABASE_URL.startswith("sqlite") else {}
 
