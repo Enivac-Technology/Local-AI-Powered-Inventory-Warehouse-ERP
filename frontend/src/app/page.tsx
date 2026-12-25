@@ -406,27 +406,6 @@ export default function ErpApp() {
             </div>
             <div className="flex items-center gap-2">
               <button
-                onClick={() => setShowAddWarehouse(true)}
-                className="hidden items-center gap-1.5 rounded-lg border border-slate-700/80 bg-slate-900/90 px-3 py-1.5 text-xs font-medium text-slate-200 hover:border-slate-600 hover:bg-slate-800 sm:flex"
-              >
-                <WarehouseIcon className="h-3.5 w-3.5 text-indigo-400" />
-                + Warehouse
-              </button>
-              <button
-                onClick={() => setShowMoveModal(true)}
-                className="flex items-center gap-1.5 rounded-lg border border-slate-700/80 bg-slate-900/90 px-3 py-1.5 text-xs font-medium text-slate-200 hover:border-slate-600 hover:bg-slate-800"
-              >
-                <ArrowRightLeft className="h-3.5 w-3.5 text-cyan-400" />
-                Record Movement
-              </button>
-              <button
-                onClick={() => setShowAddProduct(true)}
-                className="flex items-center gap-1.5 rounded-lg bg-gradient-to-r from-indigo-600 to-cyan-600 px-3.5 py-1.5 text-xs font-semibold text-white shadow-md shadow-indigo-500/20 hover:from-indigo-500 hover:to-cyan-500"
-              >
-                <Plus className="h-3.5 w-3.5" />
-                Add Product
-              </button>
-              <button
                 onClick={loadAll}
                 className="rounded-lg border border-slate-800 bg-slate-900 p-1.5 text-slate-400 hover:text-white"
                 title="Refresh & Recompute Local ML"
@@ -821,7 +800,23 @@ export default function ErpApp() {
                         ))}
                       </select>
                     </div>
-                    <div className="text-xs text-slate-400">Showing {filteredProducts.length} SKUs</div>
+                    <div className="flex items-center gap-2">
+                      <span className="text-xs text-slate-400">Showing {filteredProducts.length} SKUs</span>
+                      <button
+                        onClick={() => setShowMoveModal(true)}
+                        className="flex items-center gap-1.5 rounded-lg border border-slate-700/80 bg-slate-900/90 px-3 py-1.5 text-xs font-medium text-slate-200 hover:border-slate-600 hover:bg-slate-800"
+                      >
+                        <ArrowRightLeft className="h-3.5 w-3.5 text-cyan-400" />
+                        Record Movement
+                      </button>
+                      <button
+                        onClick={() => setShowAddProduct(true)}
+                        className="flex items-center gap-1.5 rounded-lg bg-gradient-to-r from-indigo-600 to-cyan-600 px-3.5 py-1.5 text-xs font-semibold text-white shadow-md shadow-indigo-500/20 hover:from-indigo-500 hover:to-cyan-500"
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                        Add Product
+                      </button>
+                    </div>
                   </div>
 
                   <div className="overflow-x-auto rounded-2xl border border-slate-800 bg-[#0e1525]">
