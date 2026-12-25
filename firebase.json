@@ -1,0 +1,14 @@
+{
+  "hosting": {
+    "public": "frontend/public",
+    "rewrites": [
+      {
+        "source": "/api/**",
+        "run": {
+          "serviceId": "erp-backend",
+          "region": "us-central1"
+        }
+      }
+    ]
+  }
+}
