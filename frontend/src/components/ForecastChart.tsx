@@ -48,25 +48,26 @@ export function ForecastChart({ data, height = 300 }: Props) {
               <stop offset="95%" stopColor="#6366f1" stopOpacity={0.02} />
             </linearGradient>
           </defs>
-          <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
+          <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
           <XAxis
             dataKey="date"
-            stroke="#64748b"
-            tick={{ fill: "#94a3b8", fontSize: 11 }}
+            stroke="#94a3b8"
+            tick={{ fill: "#64748b", fontSize: 11 }}
             interval="preserveStartEnd"
           />
-          <YAxis stroke="#64748b" tick={{ fill: "#94a3b8", fontSize: 11 }} />
+          <YAxis stroke="#94a3b8" tick={{ fill: "#64748b", fontSize: 11 }} />
           <Tooltip
             contentStyle={{
-              backgroundColor: "#0f172a",
-              border: "1px solid #334155",
+              backgroundColor: "#ffffff",
+              border: "1px solid #e2e8f0",
               borderRadius: "10px",
-              color: "#f1f5f9",
+              color: "#0f172a",
               fontSize: "12px",
+              boxShadow: "0 4px 12px rgba(15, 23, 42, 0.08)",
             }}
           />
-          <Legend wrapperStyle={{ fontSize: "12px", color: "#cbd5e1" }} />
-          <Bar dataKey="actual" name="Actual Units Sold" fill="#38bdf8" opacity={0.75} radius={[3, 3, 0, 0]} />
+          <Legend wrapperStyle={{ fontSize: "12px", color: "#475569" }} />
+          <Bar dataKey="actual" name="Actual Units Sold" fill="#0ea5e9" opacity={0.85} radius={[3, 3, 0, 0]} />
           <Area
             type="monotone"
             dataKey="upper"
@@ -79,9 +80,9 @@ export function ForecastChart({ data, height = 300 }: Props) {
             type="monotone"
             dataKey="predicted"
             name="ML Forecast (Local Ridge)"
-            stroke="#818cf8"
+            stroke="#4f46e5"
             strokeWidth={2.5}
-            dot={{ r: 2, fill: "#818cf8" }}
+            dot={{ r: 2, fill: "#4f46e5" }}
             connectNulls
           />
         </ComposedChart>

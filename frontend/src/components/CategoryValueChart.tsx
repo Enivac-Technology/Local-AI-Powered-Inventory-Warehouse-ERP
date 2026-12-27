@@ -9,9 +9,9 @@ const COLORS = ["#6366f1", "#06b6d4", "#10b981", "#f59e0b", "#ec4899", "#8b5cf6"
 export function CategoryValueChart({ data }: { data: CategoryBreakdown[] }) {
   if (!data || data.length === 0) {
     return (
-      <div className="flex h-48 flex-col items-center justify-center rounded-xl border border-dashed border-slate-800 bg-slate-950/40 text-center text-xs text-slate-500">
+      <div className="flex h-48 flex-col items-center justify-center rounded-xl border border-dashed border-slate-200 bg-slate-50 text-center text-xs text-slate-500">
         <p>No category inventory yet</p>
-        <p className="mt-1 text-[11px] text-slate-600">Add products to visualize stock value by category</p>
+        <p className="mt-1 text-[11px] text-slate-400">Add products to visualize stock value by category</p>
       </div>
     );
   }
@@ -41,11 +41,12 @@ export function CategoryValueChart({ data }: { data: CategoryBreakdown[] }) {
             <Tooltip
               formatter={(value: number) => [`$${Number(value).toLocaleString()}`, "Cost Value"]}
               contentStyle={{
-                backgroundColor: "#0f172a",
-                border: "1px solid #334155",
+                backgroundColor: "#ffffff",
+                border: "1px solid #e2e8f0",
                 borderRadius: "10px",
-                color: "#f1f5f9",
+                color: "#0f172a",
                 fontSize: "12px",
+                boxShadow: "0 4px 12px rgba(15, 23, 42, 0.08)",
               }}
             />
           </PieChart>
@@ -62,12 +63,12 @@ export function CategoryValueChart({ data }: { data: CategoryBreakdown[] }) {
                   className="h-2.5 w-2.5 shrink-0 rounded-full"
                   style={{ backgroundColor: COLORS[idx % COLORS.length] }}
                 />
-                <span className="truncate font-medium text-slate-200">{item.category}</span>
-                <span className="text-[10px] text-slate-500">({item.sku_count} SKUs)</span>
+                <span className="truncate font-medium text-slate-700">{item.category}</span>
+                <span className="text-[10px] text-slate-400">({item.sku_count} SKUs)</span>
               </div>
               <div className="flex items-center gap-2 shrink-0">
-                <span className="font-semibold text-white">${item.inventory_value.toLocaleString()}</span>
-                <span className="w-8 text-right text-[11px] text-slate-400">{pct}%</span>
+                <span className="font-semibold text-slate-900">${item.inventory_value.toLocaleString()}</span>
+                <span className="w-8 text-right text-[11px] text-slate-500">{pct}%</span>
               </div>
             </div>
           );
