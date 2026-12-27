@@ -9,9 +9,9 @@ const COLORS = ["#6366f1", "#06b6d4", "#10b981", "#f59e0b", "#ec4899", "#8b5cf6"
 export function CategoryValueChart({ data }: { data: CategoryBreakdown[] }) {
   if (!data || data.length === 0) {
     return (
-      <div className="flex h-48 flex-col items-center justify-center rounded-xl border border-dashed border-slate-200 bg-slate-50 text-center text-xs text-slate-500">
+      <div className="flex h-48 flex-col items-center justify-center rounded-xl border border-dashed border-slate-300 bg-slate-50 text-center text-xs font-medium text-slate-700">
         <p>No category inventory yet</p>
-        <p className="mt-1 text-[11px] text-slate-400">Add products to visualize stock value by category</p>
+        <p className="mt-1 text-[11px] text-slate-600">Add products to visualize stock value by category</p>
       </div>
     );
   }
@@ -63,12 +63,12 @@ export function CategoryValueChart({ data }: { data: CategoryBreakdown[] }) {
                   className="h-2.5 w-2.5 shrink-0 rounded-full"
                   style={{ backgroundColor: COLORS[idx % COLORS.length] }}
                 />
-                <span className="truncate font-medium text-slate-700">{item.category}</span>
-                <span className="text-[10px] text-slate-400">({item.sku_count} SKUs)</span>
+                <span className="truncate font-semibold text-slate-900">{item.category}</span>
+                <span className="text-[11px] font-medium text-slate-600">({item.sku_count} SKUs)</span>
               </div>
-              <div className="flex items-center gap-2 shrink-0">
-                <span className="font-semibold text-slate-900">${item.inventory_value.toLocaleString()}</span>
-                <span className="w-8 text-right text-[11px] text-slate-500">{pct}%</span>
+              <div className="flex items-center gap-2 shrink-0 tabular-nums">
+                <span className="font-bold text-slate-950">${item.inventory_value.toLocaleString()}</span>
+                <span className="w-8 text-right text-[11px] font-semibold text-slate-700">{pct}%</span>
               </div>
             </div>
           );

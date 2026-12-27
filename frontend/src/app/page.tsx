@@ -393,16 +393,16 @@ export default function ErpApp() {
       {/* Main Content */}
       <div className="flex min-w-0 flex-1 flex-col">
         {/* Top Header */}
-        <header className="sticky top-0 z-20 border-b border-slate-200 bg-white/90 px-4 py-4 backdrop-blur-xl md:px-8">
+        <header className="border-b border-slate-200 bg-white px-4 py-4 md:px-8">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <div className="flex items-center gap-2.5">
-                <h1 className="text-xl font-bold tracking-tight text-slate-900">Enivac ERP Command Center</h1>
-                <span className="hidden rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-emerald-700 sm:inline-flex items-center gap-1">
+                <h1 className="text-xl font-extrabold tracking-tight text-slate-950">Enivac ERP Command Center</h1>
+                <span className="hidden rounded-full border border-emerald-300 bg-emerald-50 px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-emerald-800 sm:inline-flex items-center gap-1">
                   <Sparkles className="h-3 w-3" /> Local ML Active
                 </span>
               </div>
-              <p className="text-xs text-slate-500">Real-Time Inventory, Multi-Warehouse Operations & Offline Predictive Intelligence</p>
+              <p className="mt-0.5 text-xs font-medium text-slate-700">Real-Time Inventory, Multi-Warehouse Operations & Offline Predictive Intelligence</p>
             </div>
             <div className="flex items-center gap-2">
               <button
@@ -515,8 +515,8 @@ export default function ErpApp() {
                     <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm xl:col-span-8">
                       <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
                         <div>
-                          <h2 className="text-base font-semibold text-slate-900">Aggregate Demand Forecast (All SKUs)</h2>
-                          <p className="text-xs text-slate-500">
+                          <h2 className="text-base font-bold tracking-tight text-slate-950">Aggregate Demand Forecast (All SKUs)</h2>
+                          <p className="text-xs font-medium text-slate-600">
                             {overview.aggregate_forecast.model_name} • MAE: {overview.aggregate_forecast.summary.model_mae} units/day
                           </p>
                         </div>
@@ -528,11 +528,11 @@ export default function ErpApp() {
                     <div className="flex flex-col justify-between rounded-2xl border border-slate-200 bg-white p-5 shadow-sm xl:col-span-4">
                       <div>
                         <div className="mb-3 flex items-center justify-between">
-                          <h2 className="flex items-center gap-2 text-sm font-semibold text-slate-900">
+                          <h2 className="flex items-center gap-2 text-sm font-bold text-slate-950">
                             <PieChartIcon className="h-4 w-4 text-indigo-600" />
                             Inventory Value by Category
                           </h2>
-                          <span className="text-[11px] text-slate-400">Cost Basis</span>
+                          <span className="text-[11px] font-semibold text-slate-600">Cost Basis</span>
                         </div>
                         <CategoryValueChart data={overview.category_breakdown} />
                       </div>
@@ -540,8 +540,8 @@ export default function ErpApp() {
                       {/* Stock Health Breakdown Bar */}
                       <div className="mt-5 border-t border-slate-100 pt-4">
                         <div className="mb-2 flex items-center justify-between text-xs">
-                          <span className="font-semibold text-slate-800">Catalog Stock Health</span>
-                          <span className="text-[11px] text-slate-500">{overview.kpis.total_skus} SKUs</span>
+                          <span className="font-bold text-slate-900">Catalog Stock Health</span>
+                          <span className="text-[11px] font-semibold text-slate-700">{overview.kpis.total_skus} SKUs</span>
                         </div>
                         {overview.kpis.total_skus > 0 ? (
                           <>
@@ -572,7 +572,7 @@ export default function ErpApp() {
                             </div>
                           </>
                         ) : (
-                          <div className="text-[11px] text-slate-400">No SKUs tracked yet.</div>
+                          <div className="text-[11px] font-medium text-slate-600">No SKUs tracked yet.</div>
                         )}
                       </div>
                     </div>
@@ -595,7 +595,7 @@ export default function ErpApp() {
                         </button>
                       </div>
                       {overview.warehouse_summary.length === 0 ? (
-                        <div className="rounded-xl border border-dashed border-slate-200 p-5 text-center text-xs text-slate-500">
+                        <div className="rounded-xl border border-dashed border-slate-300 p-5 text-center text-xs font-medium text-slate-600">
                           No warehouses added yet.
                         </div>
                       ) : (
@@ -641,7 +641,7 @@ export default function ErpApp() {
                         </button>
                       </div>
                       {overview.urgent_reorders.length === 0 ? (
-                        <div className="rounded-xl border border-dashed border-slate-200 p-5 text-center text-xs text-slate-500">
+                        <div className="rounded-xl border border-dashed border-slate-300 p-5 text-center text-xs font-medium text-slate-600">
                           All tracked SKUs are healthy or awaiting demand history.
                         </div>
                       ) : (
@@ -689,7 +689,7 @@ export default function ErpApp() {
                         </button>
                       </div>
                       {overview.recent_anomalies.length === 0 ? (
-                        <div className="rounded-xl border border-dashed border-slate-200 p-5 text-center text-xs text-slate-500">
+                        <div className="rounded-xl border border-dashed border-slate-300 p-5 text-center text-xs font-medium text-slate-600">
                           No anomalies detected yet. IsolationForest activates automatically after 10+ movements.
                         </div>
                       ) : (
@@ -771,7 +771,7 @@ export default function ErpApp() {
 
                   <div className="overflow-x-auto rounded-2xl border border-slate-200 bg-white shadow-sm">
                     <table className="w-full text-left text-xs">
-                      <thead className="border-b border-slate-200 bg-slate-50 text-[11px] uppercase tracking-wider text-slate-500">
+                      <thead className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold uppercase tracking-wider text-slate-700">
                         <tr>
                           <th className="px-4 py-3">SKU / Product</th>
                           <th className="px-4 py-3">Category</th>
@@ -825,7 +825,7 @@ export default function ErpApp() {
                     <h3 className="mb-3 text-sm font-semibold text-slate-900">Recent Stock Movements Ledger</h3>
                     <div className="overflow-x-auto">
                       <table className="w-full text-left text-xs">
-                        <thead className="border-b border-slate-200 text-[11px] uppercase text-slate-500">
+                        <thead className="border-b border-slate-200 text-[11px] font-semibold uppercase text-slate-700">
                           <tr>
                             <th className="py-2 pr-4">Date</th>
                             <th className="py-2 pr-4">Product</th>
@@ -926,7 +926,7 @@ export default function ErpApp() {
                     </h3>
                     <div className="overflow-x-auto">
                       <table className="w-full text-left text-xs">
-                        <thead className="border-b border-slate-200 text-[11px] uppercase text-slate-500">
+                        <thead className="border-b border-slate-200 text-[11px] font-semibold uppercase text-slate-700">
                           <tr>
                             <th className="py-2.5 pr-4">Product</th>
                             <th className="py-2.5 pr-4 text-right">Available</th>
@@ -999,7 +999,7 @@ export default function ErpApp() {
                     </div>
                     <div className="overflow-x-auto">
                       <table className="w-full text-left text-xs">
-                        <thead className="border-b border-slate-200 text-[11px] uppercase text-slate-500">
+                        <thead className="border-b border-slate-200 text-[11px] font-semibold uppercase text-slate-700">
                           <tr>
                             <th className="py-2.5 pr-4">Severity</th>
                             <th className="py-2.5 pr-4">Product & Warehouse</th>
@@ -1059,7 +1059,7 @@ export default function ErpApp() {
                     </div>
                     <div className="overflow-x-auto">
                       <table className="w-full text-left text-xs">
-                        <thead className="border-b border-slate-200 text-[11px] uppercase text-slate-500">
+                        <thead className="border-b border-slate-200 text-[11px] font-semibold uppercase text-slate-700">
                           <tr>
                             <th className="py-2.5 pr-4">Segment</th>
                             <th className="py-2.5 pr-4">Product</th>
@@ -1641,12 +1641,12 @@ function KpiCard({
     violet: "border-slate-200 hover:border-violet-300 from-violet-50/70",
   }[accent];
   const valColor = {
-    cyan: "text-cyan-700",
-    emerald: "text-emerald-700",
-    rose: "text-rose-600",
-    indigo: "text-indigo-700",
-    amber: "text-amber-700",
-    violet: "text-violet-700",
+    cyan: "text-cyan-800",
+    emerald: "text-emerald-800",
+    rose: "text-rose-700",
+    indigo: "text-indigo-800",
+    amber: "text-amber-800",
+    violet: "text-violet-800",
   }[accent];
 
   return (
@@ -1654,13 +1654,13 @@ function KpiCard({
       className={`rounded-2xl border bg-gradient-to-br ${styles} via-white to-white p-5 shadow-sm transition`}
     >
       <div className="flex items-center justify-between">
-        <div className="text-xs font-medium text-slate-500">{label}</div>
+        <div className="text-xs font-semibold text-slate-700">{label}</div>
         <div className="flex h-8 w-8 items-center justify-center rounded-xl border border-slate-200 bg-white shadow-sm">
           {icon}
         </div>
       </div>
-      <div className={`mt-2.5 text-2xl font-bold tracking-tight ${valColor}`}>{value}</div>
-      <div className="mt-1.5 text-[11px] text-slate-500">{sub}</div>
+      <div className={`mt-2.5 text-2xl font-extrabold tracking-tight tabular-nums ${valColor}`}>{value}</div>
+      <div className="mt-1.5 text-xs font-medium text-slate-600">{sub}</div>
     </div>
   );
 }
@@ -1668,8 +1668,8 @@ function KpiCard({
 function MiniStat({ label, value }: { label: string; value: string }) {
   return (
     <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
-      <div className="text-[11px] text-slate-500">{label}</div>
-      <div className="mt-1 text-sm font-bold text-slate-900">{value}</div>
+      <div className="text-[11px] font-semibold text-slate-700">{label}</div>
+      <div className="mt-1 text-sm font-extrabold tabular-nums text-slate-950">{value}</div>
     </div>
   );
 }
@@ -1677,30 +1677,30 @@ function MiniStat({ label, value }: { label: string; value: string }) {
 function RiskBadge({ risk }: { risk: string }) {
   const cls =
     risk === "CRITICAL"
-      ? "bg-rose-50 text-rose-700 border-rose-200"
+      ? "bg-rose-50 text-rose-800 border-rose-300"
       : risk === "WARNING"
-      ? "bg-amber-50 text-amber-700 border-amber-200"
-      : "bg-emerald-50 text-emerald-700 border-emerald-200";
+      ? "bg-amber-50 text-amber-800 border-amber-300"
+      : "bg-emerald-50 text-emerald-800 border-emerald-300";
   return <span className={`rounded-md border px-2 py-0.5 text-[10px] font-bold ${cls}`}>{risk}</span>;
 }
 
 function TrendBadge({ trend }: { trend: "UP" | "DOWN" | "STABLE" }) {
   if (trend === "UP") {
     return (
-      <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-1 text-xs font-medium text-emerald-700">
+      <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-800">
         <ArrowUpRight className="h-3.5 w-3.5" /> Growing Demand
       </span>
     );
   }
   if (trend === "DOWN") {
     return (
-      <span className="inline-flex items-center gap-1 rounded-full bg-rose-50 px-2.5 py-1 text-xs font-medium text-rose-700">
+      <span className="inline-flex items-center gap-1 rounded-full bg-rose-50 px-2.5 py-1 text-xs font-semibold text-rose-800">
         <ArrowDownRight className="h-3.5 w-3.5" /> Softening Demand
       </span>
     );
   }
   return (
-    <span className="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2.5 py-1 text-xs font-medium text-slate-600">
+    <span className="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2.5 py-1 text-xs font-semibold text-slate-800">
       Stable Demand
     </span>
   );
@@ -1709,10 +1709,10 @@ function TrendBadge({ trend }: { trend: "UP" | "DOWN" | "STABLE" }) {
 function Modal({ title, onClose, children }: { title: string; onClose: () => void; children: React.ReactNode }) {
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm">
-      <div className="w-full max-w-lg rounded-2xl border border-slate-200 bg-white p-5 text-slate-900 shadow-2xl">
+      <div className="w-full max-w-lg rounded-2xl border border-slate-200 bg-white p-5 text-slate-950 shadow-2xl">
         <div className="mb-4 flex items-center justify-between">
-          <h3 className="text-sm font-bold text-slate-900">{title}</h3>
-          <button onClick={onClose} className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700">
+          <h3 className="text-sm font-bold text-slate-950">{title}</h3>
+          <button onClick={onClose} className="rounded-lg p-1 text-slate-600 hover:bg-slate-100 hover:text-slate-950">
             <X className="h-4 w-4" />
           </button>
         </div>
@@ -1725,7 +1725,7 @@ function Modal({ title, onClose, children }: { title: string; onClose: () => voi
 function Field({ label, children }: { label: string; children: React.ReactNode }) {
   return (
     <label className="block">
-      <span className="mb-1 block text-[11px] font-medium text-slate-600">{label}</span>
+      <span className="mb-1 block text-xs font-semibold text-slate-800">{label}</span>
       {children}
     </label>
   );

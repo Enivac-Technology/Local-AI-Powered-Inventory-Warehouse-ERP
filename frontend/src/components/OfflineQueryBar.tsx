@@ -48,7 +48,7 @@ export function OfflineQueryBar() {
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           placeholder="Ask local AI (no API): e.g. 'which items will run out soon?' or 'show anomalies'..."
-          className="w-full bg-transparent text-sm text-slate-900 placeholder-slate-400 focus:outline-none"
+          className="w-full bg-transparent text-sm font-medium text-slate-950 placeholder-slate-500 focus:outline-none"
         />
         {query && (
           <button
@@ -74,8 +74,8 @@ export function OfflineQueryBar() {
       </form>
 
       <div className="mt-2 flex flex-wrap items-center gap-1.5">
-        <span className="inline-flex items-center gap-1 text-[11px] text-slate-500">
-          <Cpu className="h-3 w-3 text-emerald-600" />
+        <span className="inline-flex items-center gap-1 text-xs font-semibold text-slate-700">
+          <Cpu className="h-3.5 w-3.5 text-emerald-600" />
           100% Offline TF-IDF:
         </span>
         {SUGGESTIONS.map((s) => (
@@ -83,7 +83,7 @@ export function OfflineQueryBar() {
             key={s}
             type="button"
             onClick={() => runQuery(s)}
-            className="rounded-full border border-slate-200 bg-white px-2.5 py-0.5 text-[11px] text-slate-600 transition hover:border-indigo-300 hover:bg-indigo-50/50 hover:text-indigo-700"
+            className="rounded-full border border-slate-300 bg-white px-2.5 py-0.5 text-xs font-medium text-slate-700 transition hover:border-indigo-400 hover:bg-indigo-50 hover:text-indigo-800"
           >
             {s}
           </button>

@@ -51,22 +51,23 @@ export function ForecastChart({ data, height = 300 }: Props) {
           <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
           <XAxis
             dataKey="date"
-            stroke="#94a3b8"
-            tick={{ fill: "#64748b", fontSize: 11 }}
+            stroke="#64748b"
+            tick={{ fill: "#334155", fontSize: 11, fontWeight: 500 }}
             interval="preserveStartEnd"
           />
-          <YAxis stroke="#94a3b8" tick={{ fill: "#64748b", fontSize: 11 }} />
+          <YAxis stroke="#64748b" tick={{ fill: "#334155", fontSize: 11, fontWeight: 500 }} />
           <Tooltip
             contentStyle={{
               backgroundColor: "#ffffff",
-              border: "1px solid #e2e8f0",
+              border: "1px solid #cbd5e1",
               borderRadius: "10px",
-              color: "#0f172a",
+              color: "#020617",
               fontSize: "12px",
+              fontWeight: 500,
               boxShadow: "0 4px 12px rgba(15, 23, 42, 0.08)",
             }}
           />
-          <Legend wrapperStyle={{ fontSize: "12px", color: "#475569" }} />
+          <Legend wrapperStyle={{ fontSize: "12px", fontWeight: 600, color: "#1e293b" }} />
           <Bar dataKey="actual" name="Actual Units Sold" fill="#0ea5e9" opacity={0.85} radius={[3, 3, 0, 0]} />
           <Area
             type="monotone"
