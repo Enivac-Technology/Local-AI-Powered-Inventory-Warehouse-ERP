@@ -464,56 +464,6 @@ export default function ErpApp() {
               {/* TAB 1: OVERVIEW */}
               {activeTab === "overview" && overview && (
                 <div className="space-y-6">
-                  {/* Guided Setup Stepper (shown until first warehouse, supplier, product & movement exist) */}
-                  {(overview.kpis.warehouses_count === 0 ||
-                    overview.kpis.suppliers_count === 0 ||
-                    overview.kpis.total_skus === 0) && (
-                    <div className="relative overflow-hidden rounded-2xl border border-indigo-500/30 bg-gradient-to-br from-indigo-950/50 via-[#0e1525] to-cyan-950/30 p-6 shadow-xl">
-                      <div className="flex flex-wrap items-start justify-between gap-4">
-                        <div>
-                          <span className="inline-flex items-center gap-1.5 rounded-full bg-indigo-500/20 px-2.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-indigo-300">
-                            Quick Setup Guide
-                          </span>
-                          <h2 className="mt-2 text-lg font-bold text-white">Welcome to Enivac ERP</h2>
-                          <p className="mt-1 max-w-2xl text-xs leading-relaxed text-slate-300">
-                            Your local database is clean and ready for live business operations. Complete these 4 quick steps and the offline scikit-learn engine will automatically compute demand forecasts, safety stocks, ABC/XYZ tiers, and anomaly alerts.
-                          </p>
-                        </div>
-                      </div>
-
-                      <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
-                        <SetupStepCard
-                          step="01"
-                          title="Add Warehouse"
-                          done={overview.kpis.warehouses_count > 0}
-                          desc={overview.kpis.warehouses_count > 0 ? `${overview.kpis.warehouses_count} active` : "Create storage location"}
-                          onClick={() => setShowAddWarehouse(true)}
-                        />
-                        <SetupStepCard
-                          step="02"
-                          title="Add Supplier"
-                          done={overview.kpis.suppliers_count > 0}
-                          desc={overview.kpis.suppliers_count > 0 ? `${overview.kpis.suppliers_count} configured` : "Set vendor lead times"}
-                          onClick={() => setShowAddSupplier(true)}
-                        />
-                        <SetupStepCard
-                          step="03"
-                          title="Add Product SKU"
-                          done={overview.kpis.total_skus > 0}
-                          desc={overview.kpis.total_skus > 0 ? `${overview.kpis.total_skus} SKUs tracked` : "Add catalog items"}
-                          onClick={() => setShowAddProduct(true)}
-                        />
-                        <SetupStepCard
-                          step="04"
-                          title="Record Movement"
-                          done={overview.kpis.recent_movements_7d > 0}
-                          desc={overview.kpis.recent_movements_7d > 0 ? `${overview.kpis.recent_movements_7d} logged (7d)` : "Log IN/OUT sales"}
-                          onClick={() => setShowMoveModal(true)}
-                        />
-                      </div>
-                    </div>
-                  )}
-
                   {/* 6 Rich Executive KPI Cards */}
                   <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">
                     <KpiCard
@@ -1712,42 +1662,6 @@ function KpiCard({
       <div className={`mt-2.5 text-2xl font-bold tracking-tight ${valColor}`}>{value}</div>
       <div className="mt-1.5 text-[11px] text-slate-400">{sub}</div>
     </div>
-  );
-}
-
-function SetupStepCard({
-  step,
-  title,
-  desc,
-  done,
-  onClick,
-}: {
-  step: string;
-  title: string;
-  desc: string;
-  done: boolean;
-  onClick: () => void;
-}) {
-  return (
-    <button
-      onClick={onClick}
-      className={`flex flex-col items-start rounded-xl border p-3.5 text-left transition ${
-        done
-          ? "border-emerald-500/30 bg-emerald-950/20 hover:bg-emerald-950/30"
-          : "border-slate-800 bg-slate-950/60 hover:border-indigo-500/50 hover:bg-slate-900"
-      }`}
-    >
-      <div className="flex w-full items-center justify-between">
-        <span className="font-mono text-[10px] font-bold text-indigo-400">STEP {step}</span>
-        {done ? (
-          <CheckCircle2 className="h-4 w-4 text-emerald-400" />
-        ) : (
-          <Plus className="h-3.5 w-3.5 text-slate-500" />
-        )}
-      </div>
-      <div className="mt-1.5 text-xs font-semibold text-white">{title}</div>
-      <div className="mt-0.5 text-[11px] text-slate-400">{desc}</div>
-    </button>
   );
 }
 
