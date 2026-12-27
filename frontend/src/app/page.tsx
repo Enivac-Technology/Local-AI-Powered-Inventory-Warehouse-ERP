@@ -34,6 +34,8 @@ import {
   Printer,
   FileDown,
   Sliders,
+  Receipt,
+  ClipboardCheck,
 } from "lucide-react";
 import {
   api,
@@ -57,9 +59,11 @@ import { BulkImportExportModal } from "@/components/BulkImportExportModal";
 import { ScannerModal } from "@/components/ScannerModal";
 import { LabelPrintModal } from "@/components/LabelPrintModal";
 import { SmarterAIStudio } from "@/components/SmarterAIStudio";
+import { SalesOrdersPanel } from "@/components/SalesOrdersPanel";
+import { BatchesAuditPanel } from "@/components/BatchesAuditPanel";
 import { printPurchaseOrder } from "@/lib/barcode";
 
-type TabId = "overview" | "inventory" | "forecast" | "intelligence" | "strategy" | "operations";
+type TabId = "overview" | "inventory" | "sales" | "audit" | "forecast" | "intelligence" | "strategy" | "operations";
 
 export default function ErpApp() {
   const [mounted, setMounted] = useState(false);
@@ -506,6 +510,8 @@ export default function ErpApp() {
   const navItems: { id: TabId; label: string; icon: React.ReactNode; badge?: number }[] = [
     { id: "overview", label: "Overview", icon: <LayoutDashboard className="h-4 w-4" /> },
     { id: "inventory", label: "Inventory & Ledger", icon: <Package className="h-4 w-4" />, badge: products.length },
+    { id: "sales", label: "Sales & Customers", icon: <Receipt className="h-4 w-4" /> },
+    { id: "audit", label: "Lots & Cycle Audit", icon: <ClipboardCheck className="h-4 w-4" /> },
     {
       id: "forecast",
       label: "AI Forecast & Reorder",
@@ -1186,6 +1192,30 @@ export default function ErpApp() {
                     </div>
                   </div>
                 </div>
+              )}
+
+              {/* TAB: SALES ORDERS & CUSTOMERS */}
+              {activeTab === "sales" && (
+                <SalesOrdersPanel
+                  products={products}
+                  warehouses={warehouses}
+                  onDataChanged={async (msg) => {
+                    showToast(msg);
+                    await loadAll();
+                  }}
+                />
+              )}
+
+              {/* TAB: FEFO BATCHES & CYCLE COUNT AUDIT */}
+              {activeTab === "audit" && (
+                <BatchesAuditPanel
+                  products={products}
+                  warehouses={warehouses}
+                  onDataChanged={async (msg) => {
+                    showToast(msg);
+                    await loadAll();
+                  }}
+                />
               )}
 
               {/* TAB 3: AI FORECASTING & REORDER STUDIO */}

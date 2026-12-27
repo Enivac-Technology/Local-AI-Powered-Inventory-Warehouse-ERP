@@ -18,6 +18,10 @@ from models import (
     StockMovement,
     PurchaseOrder,
     PurchaseOrderItem,
+    Customer,
+    SalesOrder,
+    SalesOrderItem,
+    InventoryBatch,
 )
 from schemas import (
     WarehouseCreate,
@@ -43,6 +47,17 @@ from schemas import (
     RebalanceExecuteRequest,
     WhatIfRequest,
     SupplierCalibrateRequest,
+    CustomerCreate,
+    CustomerUpdate,
+    CustomerOut,
+    SalesOrderCreate,
+    SalesOrderItemOut,
+    SalesOrderOut,
+    SalesOrderStatusUpdate,
+    BatchCreate,
+    BatchConsumeRequest,
+    BatchOut,
+    CycleCountReconcileRequest,
 )
 from ml_engine import (
     forecast_product_demand,
@@ -621,10 +636,24 @@ def create_movement(payload: StockMovementCreate, db: Session = Depends(get_db))
             movement_type="IN",
             quantity=delta,
             unit_price=unit_price,
-            reference=payload.reference or f"RCV-{_utcnow().strftime('%Y%m%d%H%M')}",
+            reference=payload.reference or (f"LOT-{payload.lot_number}" if payload.lot_number else f"RCV-{_utcnow().strftime('%Y%m%d%H%M')}"),
             notes=payload.notes,
         )
         db.add(mv)
+        if payload.lot_number and payload.lot_number.strip():
+            exp = payload.expiry_date
+            if exp is not None and exp.tzinfo is not None:
+                exp = exp.astimezone(timezone.utc).replace(tzinfo=None)
+            db.add(
+                InventoryBatch(
+                    product_id=product.id,
+                    warehouse_id=warehouse.id,
+                    lot_number=payload.lot_number.strip().upper(),
+                    quantity=delta,
+                    expiry_date=exp,
+                    notes=payload.notes or "Received via inbound movement",
+                )
+            )
 
     elif mtype == "OUT":
         delta = -abs(payload.quantity)
@@ -1156,4 +1185,513 @@ def calibrate_suppliers(payload: SupplierCalibrateRequest, db: Session = Depends
         "calibrated_count": len(updated_ids),
         "calibrated_supplier_ids": updated_ids,
         "scorecards": compute_supplier_scorecard(db),
+    }
+
+
+# ==============================================================================
+# FULL ERP WORKFLOW EXTENSIONS: CUSTOMERS, SALES ORDERS, FEFO BATCHES, CYCLE AUDIT
+# ==============================================================================
+
+def _serialize_customer(c: Customer) -> CustomerOut:
+    valid_orders = [so for so in c.sales_orders if so.status != "CANCELLED"]
+    total_rev = sum(
+        sum(it.quantity * it.unit_price for it in so.items)
+        for so in valid_orders
+    )
+    return CustomerOut(
+        id=c.id,
+        name=c.name,
+        email=c.email,
+        phone=c.phone,
+        address=c.address or "",
+        is_archived=bool(c.is_archived),
+        order_count=len(valid_orders),
+        total_revenue=round(total_rev, 2),
+    )
+
+
+def _serialize_so(so: SalesOrder) -> SalesOrderOut:
+    items_out = []
+    total_amount = 0.0
+    for it in so.items:
+        line_total = round(it.quantity * it.unit_price, 2)
+        total_amount += line_total
+        items_out.append(
+            SalesOrderItemOut(
+                id=it.id,
+                product_id=it.product_id,
+                product_sku=it.product.sku if it.product else "",
+                product_name=it.product.name if it.product else "",
+                quantity=it.quantity,
+                unit_price=it.unit_price,
+                line_total=line_total,
+            )
+        )
+    return SalesOrderOut(
+        id=so.id,
+        so_number=so.so_number,
+        customer_id=so.customer_id,
+        customer_name=so.customer.name if so.customer else "",
+        customer_email=so.customer.email if so.customer else None,
+        customer_address=(so.customer.address or "") if so.customer else "",
+        warehouse_id=so.warehouse_id,
+        warehouse_name=so.warehouse.name if so.warehouse else "",
+        warehouse_code=so.warehouse.code if so.warehouse else "",
+        status=so.status,
+        due_date=so.due_date,
+        notes=so.notes or "",
+        created_at=so.created_at,
+        shipped_at=so.shipped_at,
+        total_amount=round(total_amount, 2),
+        items=items_out,
+    )
+
+
+def _deduct_batches_fefo(db: Session, product_id: int, warehouse_id: int, qty: int) -> None:
+    """Deduct shipped quantity from active batches in FEFO order (earliest expiry first)."""
+    remaining = qty
+    batches = (
+        db.query(InventoryBatch)
+        .filter(
+            InventoryBatch.product_id == product_id,
+            InventoryBatch.warehouse_id == warehouse_id,
+            InventoryBatch.quantity > 0,
+        )
+        .all()
+    )
+    batches.sort(key=lambda b: (b.expiry_date is None, b.expiry_date or datetime.max, b.received_at))
+    for b in batches:
+        if remaining <= 0:
+            break
+        take = min(b.quantity, remaining)
+        b.quantity -= take
+        remaining -= take
+
+
+# --- Customers ---
+@app.get("/api/customers", response_model=List[CustomerOut])
+def list_customers(include_archived: bool = Query(default=False), db: Session = Depends(get_db)):
+    q = db.query(Customer)
+    if not include_archived:
+        q = q.filter(Customer.is_archived == False)  # noqa: E712
+    return [_serialize_customer(c) for c in q.order_by(Customer.name.asc()).all()]
+
+
+@app.post("/api/customers", response_model=CustomerOut, status_code=201)
+def create_customer(payload: CustomerCreate, db: Session = Depends(get_db)):
+    c = Customer(**payload.model_dump())
+    db.add(c)
+    db.commit()
+    db.refresh(c)
+    return _serialize_customer(c)
+
+
+@app.patch("/api/customers/{customer_id}", response_model=CustomerOut)
+def update_customer(customer_id: int, payload: CustomerUpdate, db: Session = Depends(get_db)):
+    c = db.query(Customer).filter(Customer.id == customer_id).first()
+    if not c:
+        raise HTTPException(status_code=404, detail="Customer not found")
+    for k, v in payload.model_dump(exclude_unset=True).items():
+        setattr(c, k, v)
+    db.commit()
+    db.refresh(c)
+    return _serialize_customer(c)
+
+
+@app.delete("/api/customers/{customer_id}")
+def delete_customer(customer_id: int, db: Session = Depends(get_db)):
+    c = db.query(Customer).filter(Customer.id == customer_id).first()
+    if not c:
+        raise HTTPException(status_code=404, detail="Customer not found")
+    c.is_archived = True
+    db.commit()
+    return {"archived": True, "id": customer_id}
+
+
+# --- Sales Orders & Reserved Stock ---
+@app.get("/api/sales-orders", response_model=List[SalesOrderOut])
+def list_sales_orders(db: Session = Depends(get_db)):
+    rows = db.query(SalesOrder).order_by(SalesOrder.created_at.desc()).all()
+    return [_serialize_so(so) for so in rows]
+
+
+@app.post("/api/sales-orders", response_model=SalesOrderOut, status_code=201)
+def create_sales_order(payload: SalesOrderCreate, db: Session = Depends(get_db)):
+    customer = db.query(Customer).filter(Customer.id == payload.customer_id).first()
+    if not customer:
+        raise HTTPException(status_code=404, detail="Customer not found")
+    warehouse = db.query(Warehouse).filter(Warehouse.id == payload.warehouse_id).first()
+    if not warehouse:
+        raise HTTPException(status_code=404, detail="Warehouse not found")
+    if not payload.items:
+        raise HTTPException(status_code=400, detail="Sales order must contain at least one item")
+
+    count = db.query(SalesOrder).count() + 1
+    so_num = f"SO-{_utcnow().strftime('%Y%m%d')}-{count:03d}"
+    while db.query(SalesOrder).filter(SalesOrder.so_number == so_num).first():
+        count += 1
+        so_num = f"SO-{_utcnow().strftime('%Y%m%d')}-{count:03d}"
+
+    due = payload.due_date
+    if due is not None and due.tzinfo is not None:
+        due = due.astimezone(timezone.utc).replace(tzinfo=None)
+
+    so = SalesOrder(
+        so_number=so_num,
+        customer_id=customer.id,
+        warehouse_id=warehouse.id,
+        status="DRAFT",
+        due_date=due or (_utcnow() + timedelta(days=7)),
+        notes=payload.notes,
+    )
+    db.add(so)
+    db.flush()
+
+    for it in payload.items:
+        prod = db.query(Product).filter(Product.id == it.product_id).first()
+        if not prod:
+            raise HTTPException(status_code=404, detail=f"Product {it.product_id} not found")
+        db.add(
+            SalesOrderItem(
+                sales_order_id=so.id,
+                product_id=prod.id,
+                quantity=it.quantity,
+                unit_price=it.unit_price if it.unit_price is not None else prod.selling_price,
+            )
+        )
+
+    db.commit()
+    db.refresh(so)
+    return _serialize_so(so)
+
+
+@app.patch("/api/sales-orders/{so_id}/status", response_model=SalesOrderOut)
+def update_so_status(so_id: int, payload: SalesOrderStatusUpdate, db: Session = Depends(get_db)):
+    so = db.query(SalesOrder).filter(SalesOrder.id == so_id).first()
+    if not so:
+        raise HTTPException(status_code=404, detail="Sales order not found")
+
+    new_status = payload.status.upper()
+    if new_status not in ("DRAFT", "CONFIRMED", "SHIPPED", "CANCELLED"):
+        raise HTTPException(status_code=400, detail="Invalid sales order status")
+    if so.status == "SHIPPED":
+        raise HTTPException(status_code=400, detail="Sales order is already shipped")
+    if so.status == new_status:
+        return _serialize_so(so)
+
+    old_status = so.status
+
+    if new_status == "CONFIRMED":
+        # Validate and reserve stock
+        for it in so.items:
+            lvl = _get_or_create_level(db, it.product_id, so.warehouse_id)
+            avail = lvl.quantity_on_hand - lvl.reserved_qty
+            if avail < it.quantity:
+                sku = it.product.sku if it.product else str(it.product_id)
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Insufficient unreserved stock for {sku} ({avail} available, {it.quantity} requested)",
+                )
+        for it in so.items:
+            lvl = _get_or_create_level(db, it.product_id, so.warehouse_id)
+            lvl.reserved_qty += it.quantity
+
+    elif new_status == "SHIPPED":
+        # Validate stock before deducting
+        for it in so.items:
+            lvl = _get_or_create_level(db, it.product_id, so.warehouse_id)
+            if old_status == "CONFIRMED":
+                if lvl.quantity_on_hand < it.quantity:
+                    sku = it.product.sku if it.product else str(it.product_id)
+                    raise HTTPException(status_code=400, detail=f"Insufficient on-hand stock for {sku}")
+            else:
+                avail = lvl.quantity_on_hand - lvl.reserved_qty
+                if avail < it.quantity:
+                    sku = it.product.sku if it.product else str(it.product_id)
+                    raise HTTPException(status_code=400, detail=f"Insufficient unreserved stock for {sku}")
+
+        so.shipped_at = _utcnow()
+        for it in so.items:
+            lvl = _get_or_create_level(db, it.product_id, so.warehouse_id)
+            if old_status == "CONFIRMED":
+                lvl.reserved_qty = max(0, lvl.reserved_qty - it.quantity)
+            lvl.quantity_on_hand -= it.quantity
+            _deduct_batches_fefo(db, it.product_id, so.warehouse_id, it.quantity)
+            db.add(
+                StockMovement(
+                    product_id=it.product_id,
+                    warehouse_id=so.warehouse_id,
+                    movement_type="OUT",
+                    quantity=-it.quantity,
+                    unit_price=it.unit_price,
+                    reference=so.so_number,
+                    notes=f"Shipped to {so.customer.name if so.customer else 'customer'}",
+                )
+            )
+
+    elif new_status == "CANCELLED" and old_status == "CONFIRMED":
+        for it in so.items:
+            lvl = _get_or_create_level(db, it.product_id, so.warehouse_id)
+            lvl.reserved_qty = max(0, lvl.reserved_qty - it.quantity)
+
+    so.status = new_status
+    db.commit()
+    db.refresh(so)
+    return _serialize_so(so)
+
+
+@app.delete("/api/sales-orders/{so_id}")
+def delete_sales_order(so_id: int, db: Session = Depends(get_db)):
+    so = db.query(SalesOrder).filter(SalesOrder.id == so_id).first()
+    if not so:
+        raise HTTPException(status_code=404, detail="Sales order not found")
+    if so.status not in ("DRAFT", "CANCELLED"):
+        raise HTTPException(status_code=400, detail="Only DRAFT or CANCELLED sales orders can be deleted")
+    db.delete(so)
+    db.commit()
+    return {"deleted": True, "id": so_id}
+
+
+# --- Batch / Lot & FEFO Expiry Tracking ---
+def _serialize_batch(b: InventoryBatch, warning_days: int = 30) -> BatchOut:
+    now = _utcnow()
+    days_left: Optional[int] = None
+    if b.expiry_date is not None:
+        days_left = (b.expiry_date.date() - now.date()).days
+        if days_left < 0:
+            exp_status = "EXPIRED"
+        elif days_left <= warning_days:
+            exp_status = "EXPIRING_SOON"
+        else:
+            exp_status = "OK"
+    else:
+        exp_status = "NO_EXPIRY"
+
+    unit_cost = b.product.unit_cost if b.product else 0.0
+    return BatchOut(
+        id=b.id,
+        product_id=b.product_id,
+        product_sku=b.product.sku if b.product else "",
+        product_name=b.product.name if b.product else "",
+        category=b.product.category if b.product else "",
+        unit_cost=unit_cost,
+        warehouse_id=b.warehouse_id,
+        warehouse_name=b.warehouse.name if b.warehouse else "",
+        warehouse_code=b.warehouse.code if b.warehouse else "",
+        lot_number=b.lot_number,
+        quantity=b.quantity,
+        batch_value=round(b.quantity * unit_cost, 2),
+        expiry_date=b.expiry_date,
+        days_until_expiry=days_left,
+        expiry_status=exp_status,
+        received_at=b.received_at,
+        notes=b.notes or "",
+    )
+
+
+@app.get("/api/batches")
+def list_batches(
+    warning_days: int = Query(default=30, ge=1, le=365),
+    include_empty: bool = Query(default=False),
+    db: Session = Depends(get_db),
+):
+    q = db.query(InventoryBatch)
+    if not include_empty:
+        q = q.filter(InventoryBatch.quantity > 0)
+    rows = q.all()
+    # FEFO sort: earliest expiry first, then received_at
+    rows.sort(key=lambda b: (b.expiry_date is None, b.expiry_date or datetime.max, b.received_at))
+    items = [_serialize_batch(b, warning_days=warning_days) for b in rows]
+    expired = [x for x in items if x.expiry_status == "EXPIRED"]
+    expiring_soon = [x for x in items if x.expiry_status == "EXPIRING_SOON"]
+    return {
+        "warning_days": warning_days,
+        "summary": {
+            "active_batches": len(items),
+            "expired_batches": len(expired),
+            "expiring_soon_batches": len(expiring_soon),
+            "at_risk_units": sum(x.quantity for x in expired + expiring_soon),
+            "at_risk_value": round(sum(x.batch_value for x in expired + expiring_soon), 2),
+        },
+        "items": items,
+    }
+
+
+@app.post("/api/batches", response_model=BatchOut, status_code=201)
+def create_batch(payload: BatchCreate, db: Session = Depends(get_db)):
+    prod = db.query(Product).filter(Product.id == payload.product_id).first()
+    if not prod:
+        raise HTTPException(status_code=404, detail="Product not found")
+    wh = db.query(Warehouse).filter(Warehouse.id == payload.warehouse_id).first()
+    if not wh:
+        raise HTTPException(status_code=404, detail="Warehouse not found")
+
+    exp = payload.expiry_date
+    if exp is not None and exp.tzinfo is not None:
+        exp = exp.astimezone(timezone.utc).replace(tzinfo=None)
+
+    batch = InventoryBatch(
+        product_id=prod.id,
+        warehouse_id=wh.id,
+        lot_number=payload.lot_number.strip().upper(),
+        quantity=payload.quantity,
+        expiry_date=exp,
+        notes=payload.notes,
+    )
+    db.add(batch)
+
+    lvl = _get_or_create_level(db, prod.id, wh.id)
+    lvl.quantity_on_hand += payload.quantity
+    db.add(
+        StockMovement(
+            product_id=prod.id,
+            warehouse_id=wh.id,
+            movement_type="IN",
+            quantity=payload.quantity,
+            unit_price=prod.unit_cost,
+            reference=f"LOT-{batch.lot_number}",
+            notes=payload.notes or f"Inbound batch {batch.lot_number}",
+        )
+    )
+    db.commit()
+    db.refresh(batch)
+    return _serialize_batch(batch)
+
+
+@app.post("/api/batches/{batch_id}/consume", response_model=BatchOut)
+def consume_batch(batch_id: int, payload: BatchConsumeRequest, db: Session = Depends(get_db)):
+    batch = db.query(InventoryBatch).filter(InventoryBatch.id == batch_id).first()
+    if not batch:
+        raise HTTPException(status_code=404, detail="Batch not found")
+    if payload.quantity > batch.quantity:
+        raise HTTPException(status_code=400, detail=f"Only {batch.quantity} units remaining in lot {batch.lot_number}")
+
+    mtype = payload.movement_type.upper()
+    if mtype not in ("OUT", "ADJUSTMENT"):
+        raise HTTPException(status_code=400, detail="movement_type must be OUT or ADJUSTMENT")
+
+    lvl = _get_or_create_level(db, batch.product_id, batch.warehouse_id)
+    batch.quantity -= payload.quantity
+    lvl.quantity_on_hand = max(0, lvl.quantity_on_hand - payload.quantity)
+
+    unit_price = (
+        (batch.product.selling_price if mtype == "OUT" else batch.product.unit_cost)
+        if batch.product
+        else 0.0
+    )
+    db.add(
+        StockMovement(
+            product_id=batch.product_id,
+            warehouse_id=batch.warehouse_id,
+            movement_type=mtype,
+            quantity=-payload.quantity,
+            unit_price=unit_price,
+            reference=f"LOT-{batch.lot_number}",
+            notes=payload.notes or (f"FEFO dispatch from lot {batch.lot_number}" if mtype == "OUT" else f"Expired/damaged write-off from lot {batch.lot_number}"),
+        )
+    )
+    db.commit()
+    db.refresh(batch)
+    return _serialize_batch(batch)
+
+
+# --- Cycle Counting & Physical Audit Mode ---
+@app.get("/api/audit/bins")
+def get_audit_bins(warehouse_id: int = Query(...), db: Session = Depends(get_db)):
+    wh = db.query(Warehouse).filter(Warehouse.id == warehouse_id).first()
+    if not wh:
+        raise HTTPException(status_code=404, detail="Warehouse not found")
+
+    levels = (
+        db.query(InventoryLevel)
+        .join(Product, InventoryLevel.product_id == Product.id)
+        .filter(InventoryLevel.warehouse_id == warehouse_id, Product.is_archived == False)  # noqa: E712
+        .order_by(InventoryLevel.bin_location.asc(), Product.sku.asc())
+        .all()
+    )
+    return {
+        "warehouse_id": wh.id,
+        "warehouse_code": wh.code,
+        "warehouse_name": wh.name,
+        "bins": [
+            {
+                "product_id": l.product_id,
+                "sku": l.product.sku,
+                "product_name": l.product.name,
+                "category": l.product.category,
+                "bin_location": l.bin_location or "A-01",
+                "system_qty": l.quantity_on_hand,
+                "reserved_qty": l.reserved_qty,
+                "unit_cost": l.product.unit_cost,
+            }
+            for l in levels
+        ],
+    }
+
+
+@app.post("/api/audit/reconcile")
+def reconcile_cycle_count(payload: CycleCountReconcileRequest, db: Session = Depends(get_db)):
+    wh = db.query(Warehouse).filter(Warehouse.id == payload.warehouse_id).first()
+    if not wh:
+        raise HTTPException(status_code=404, detail="Warehouse not found")
+    if not payload.counts:
+        raise HTTPException(status_code=400, detail="No count entries provided")
+
+    ref = f"AUDIT-{_utcnow().strftime('%Y%m%d-%H%M')}"
+    results = []
+    variances_found = 0
+    net_unit_variance = 0
+    net_value_impact = 0.0
+
+    for entry in payload.counts:
+        prod = db.query(Product).filter(Product.id == entry.product_id).first()
+        if not prod:
+            continue
+        lvl = _get_or_create_level(db, prod.id, wh.id)
+        system_qty = lvl.quantity_on_hand
+        variance = entry.counted_qty - system_qty
+        if entry.bin_location and entry.bin_location.strip():
+            lvl.bin_location = entry.bin_location.strip()
+
+        if variance != 0:
+            variances_found += 1
+            net_unit_variance += variance
+            val_impact = round(variance * prod.unit_cost, 2)
+            net_value_impact += val_impact
+            lvl.quantity_on_hand = entry.counted_qty
+            reason = (entry.reason or payload.audit_reason).strip()
+            note_txt = f"{reason}" + (f" — {payload.notes.strip()}" if payload.notes.strip() else "")
+            db.add(
+                StockMovement(
+                    product_id=prod.id,
+                    warehouse_id=wh.id,
+                    movement_type="ADJUSTMENT",
+                    quantity=variance,
+                    unit_price=prod.unit_cost,
+                    reference=ref,
+                    notes=note_txt,
+                )
+            )
+            results.append(
+                {
+                    "product_id": prod.id,
+                    "sku": prod.sku,
+                    "product_name": prod.name,
+                    "bin_location": lvl.bin_location,
+                    "system_qty": system_qty,
+                    "counted_qty": entry.counted_qty,
+                    "variance": variance,
+                    "value_impact": val_impact,
+                }
+            )
+
+    db.commit()
+    return {
+        "reference": ref,
+        "warehouse_code": wh.code,
+        "items_counted": len(payload.counts),
+        "variances_found": variances_found,
+        "net_unit_variance": net_unit_variance,
+        "net_value_impact": round(net_value_impact, 2),
+        "adjustments": results,
     }

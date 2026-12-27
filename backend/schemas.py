@@ -125,6 +125,8 @@ class StockMovementCreate(BaseModel):
     unit_price: Optional[float] = None
     reference: str = ""
     notes: str = ""
+    lot_number: Optional[str] = None
+    expiry_date: Optional[datetime] = None
 
 
 class StockMovementOut(BaseModel):
@@ -235,3 +237,127 @@ class WhatIfRequest(BaseModel):
 
 class SupplierCalibrateRequest(BaseModel):
     supplier_id: Optional[int] = None
+
+
+# --- Customers & Sales Orders ---
+class CustomerCreate(BaseModel):
+    name: str
+    email: Optional[str] = None
+    phone: Optional[str] = None
+    address: str = ""
+
+
+class CustomerUpdate(BaseModel):
+    name: Optional[str] = None
+    email: Optional[str] = None
+    phone: Optional[str] = None
+    address: Optional[str] = None
+    is_archived: Optional[bool] = None
+
+
+class CustomerOut(CustomerCreate):
+    id: int
+    is_archived: bool = False
+    order_count: int = 0
+    total_revenue: float = 0.0
+
+    class Config:
+        from_attributes = True
+
+
+class SalesOrderItemCreate(BaseModel):
+    product_id: int
+    quantity: int = Field(gt=0)
+    unit_price: Optional[float] = None
+
+
+class SalesOrderCreate(BaseModel):
+    customer_id: int
+    warehouse_id: int
+    due_date: Optional[datetime] = None
+    notes: str = ""
+    items: List[SalesOrderItemCreate]
+
+
+class SalesOrderItemOut(BaseModel):
+    id: int
+    product_id: int
+    product_sku: str
+    product_name: str
+    quantity: int
+    unit_price: float
+    line_total: float
+
+
+class SalesOrderOut(BaseModel):
+    id: int
+    so_number: str
+    customer_id: int
+    customer_name: str
+    customer_email: Optional[str] = None
+    customer_address: str = ""
+    warehouse_id: int
+    warehouse_name: str
+    warehouse_code: str = ""
+    status: str
+    due_date: Optional[datetime]
+    notes: str
+    created_at: datetime
+    shipped_at: Optional[datetime]
+    total_amount: float
+    items: List[SalesOrderItemOut] = []
+
+
+class SalesOrderStatusUpdate(BaseModel):
+    status: str  # DRAFT, CONFIRMED, SHIPPED, CANCELLED
+
+
+# --- Batch / Lot & FEFO Expiry Tracking ---
+class BatchCreate(BaseModel):
+    product_id: int
+    warehouse_id: int
+    lot_number: str
+    quantity: int = Field(gt=0)
+    expiry_date: Optional[datetime] = None
+    notes: str = ""
+
+
+class BatchConsumeRequest(BaseModel):
+    quantity: int = Field(gt=0)
+    movement_type: str = "OUT"  # OUT or ADJUSTMENT (write-off)
+    notes: str = ""
+
+
+class BatchOut(BaseModel):
+    id: int
+    product_id: int
+    product_sku: str
+    product_name: str
+    category: str
+    unit_cost: float
+    warehouse_id: int
+    warehouse_name: str
+    warehouse_code: str
+    lot_number: str
+    quantity: int
+    batch_value: float
+    expiry_date: Optional[datetime]
+    days_until_expiry: Optional[int]
+    expiry_status: str  # EXPIRED, EXPIRING_SOON, OK, NO_EXPIRY
+    received_at: datetime
+    notes: str
+
+
+# --- Cycle Counting & Physical Audit ---
+class CycleCountEntry(BaseModel):
+    product_id: int
+    counted_qty: int = Field(ge=0)
+    bin_location: Optional[str] = None
+    reason: Optional[str] = None
+
+
+class CycleCountReconcileRequest(BaseModel):
+    warehouse_id: int
+    audit_reason: str = "Routine Cycle Count"
+    notes: str = ""
+    counts: List[CycleCountEntry]

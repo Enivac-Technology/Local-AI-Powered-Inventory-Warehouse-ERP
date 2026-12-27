@@ -26,6 +26,10 @@ from models import (
     StockMovement,
     PurchaseOrder,
     PurchaseOrderItem,
+    Customer,
+    SalesOrder,
+    SalesOrderItem,
+    InventoryBatch,
 )
 
 
@@ -35,6 +39,10 @@ def _utcnow() -> datetime:
 
 def seed_demo_data(db: Session, reset: bool = False) -> Dict[str, Any]:
     if reset:
+        db.query(SalesOrderItem).delete()
+        db.query(SalesOrder).delete()
+        db.query(Customer).delete()
+        db.query(InventoryBatch).delete()
         db.query(PurchaseOrderItem).delete()
         db.query(PurchaseOrder).delete()
         db.query(StockMovement).delete()
@@ -361,6 +369,98 @@ def seed_demo_data(db: Session, reset: bool = False) -> Dict[str, Any]:
             )
         )
 
+    # 6. Customers & Sales Orders (DRAFT, CONFIRMED/Reserved, SHIPPED)
+    customers = [
+        Customer(name="Northstar Retail Group", email="ap@northstarretail.example", phone="+1-555-0210", address="420 Commerce Blvd, Austin, TX"),
+        Customer(name="Summit Logistics Partners", email="orders@summitlogistics.example", phone="+1-555-0244", address="88 Harbor Way, Seattle, WA"),
+        Customer(name="Harbor Medical & Lab Supply", email="purchasing@harbormed.example", phone="+1-555-0299", address="1900 Beacon St, Boston, MA"),
+    ]
+    db.add_all(customers)
+    db.flush()
+
+    so1 = SalesOrder(
+        so_number=f"SO-{now.strftime('%Y%m%d')}-001",
+        customer_id=customers[0].id,
+        warehouse_id=wh_east.id,
+        status="CONFIRMED",
+        due_date=now + timedelta(days=5),
+        notes="Stock reserved for Friday pickup",
+        created_at=now - timedelta(hours=8),
+    )
+    db.add(so1)
+    db.flush()
+    db.add_all([
+        SalesOrderItem(sales_order_id=so1.id, product_id=products[3].id, quantity=4, unit_price=products[3].selling_price),
+        SalesOrderItem(sales_order_id=so1.id, product_id=products[10].id, quantity=10, unit_price=products[10].selling_price),
+    ])
+
+    so2 = SalesOrder(
+        so_number=f"SO-{now.strftime('%Y%m%d')}-002",
+        customer_id=customers[1].id,
+        warehouse_id=wh_west.id,
+        status="DRAFT",
+        due_date=now + timedelta(days=10),
+        notes="Awaiting customer PO confirmation",
+        created_at=now - timedelta(hours=3),
+    )
+    db.add(so2)
+    db.flush()
+    db.add(SalesOrderItem(sales_order_id=so2.id, product_id=products[1].id, quantity=3, unit_price=products[1].selling_price))
+
+    so3 = SalesOrder(
+        so_number=f"SO-{(now - timedelta(days=4)).strftime('%Y%m%d')}-003",
+        customer_id=customers[2].id,
+        warehouse_id=wh_east.id,
+        status="SHIPPED",
+        due_date=now - timedelta(days=1),
+        shipped_at=now - timedelta(days=2),
+        notes="Dispatched via FedEx Freight",
+        created_at=now - timedelta(days=4),
+    )
+    db.add(so3)
+    db.flush()
+    db.add_all([
+        SalesOrderItem(sales_order_id=so3.id, product_id=products[0].id, quantity=5, unit_price=products[0].selling_price),
+        SalesOrderItem(sales_order_id=so3.id, product_id=products[8].id, quantity=20, unit_price=products[8].selling_price),
+    ])
+
+    # 7. FEFO Inventory Batches / Lots (mix of EXPIRED, EXPIRING_SOON, and OK)
+    batches = [
+        InventoryBatch(
+            product_id=products[7].id,
+            warehouse_id=wh_east.id,
+            lot_number="LOT-LBL-2409",
+            quantity=12,
+            expiry_date=now - timedelta(days=5),  # EXPIRED (adhesive shelf life)
+            notes="Thermal adhesive shelf-life exceeded",
+        ),
+        InventoryBatch(
+            product_id=products[9].id,
+            warehouse_id=wh_east.id,
+            lot_number="LOT-BAT-2501",
+            quantity=14,
+            expiry_date=now + timedelta(days=14),  # EXPIRING SOON
+            notes="Lithium battery batch — prioritize FEFO",
+        ),
+        InventoryBatch(
+            product_id=products[11].id,
+            warehouse_id=wh_east.id,
+            lot_number="LOT-TPE-2504",
+            quantity=25,
+            expiry_date=now + timedelta(days=22),  # EXPIRING SOON
+            notes="Acrylic packing tape batch",
+        ),
+        InventoryBatch(
+            product_id=products[8].id,
+            warehouse_id=wh_west.id,
+            lot_number="LOT-FAN-2601",
+            quantity=60,
+            expiry_date=now + timedelta(days=140),  # OK
+            notes="Fresh stock received",
+        ),
+    ]
+    db.add_all(batches)
+
     db.commit()
 
     return {
@@ -372,6 +472,9 @@ def seed_demo_data(db: Session, reset: bool = False) -> Dict[str, Any]:
             "products": len(products),
             "movements": len(movements),
             "purchase_orders": 3 + len(hist_pos),
+            "customers": len(customers),
+            "sales_orders": 3,
+            "batches": len(batches),
         },
     }
 

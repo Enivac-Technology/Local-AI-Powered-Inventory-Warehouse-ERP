@@ -37,6 +37,15 @@ from main import (
     run_what_if_simulation,
     get_supplier_scorecard,
     calibrate_suppliers,
+    create_customer,
+    list_customers,
+    create_sales_order,
+    update_so_status,
+    create_batch,
+    list_batches,
+    consume_batch,
+    get_audit_bins,
+    reconcile_cycle_count,
 )
 from schemas import (
     WarehouseCreate,
@@ -51,6 +60,14 @@ from schemas import (
     RebalanceExecuteRequest,
     WhatIfRequest,
     SupplierCalibrateRequest,
+    CustomerCreate,
+    SalesOrderCreate,
+    SalesOrderItemCreate,
+    SalesOrderStatusUpdate,
+    BatchCreate,
+    BatchConsumeRequest,
+    CycleCountEntry,
+    CycleCountReconcileRequest,
 )
 from ml_engine import (
     aggregate_demand_forecast,
@@ -330,5 +347,125 @@ def test_seed_demo_data_and_ml_outputs():
         assert any(c["needs_calibration"] for c in cards)
         cal = calibrate_suppliers(SupplierCalibrateRequest(supplier_id=None), db=db)
         assert cal["calibrated_count"] >= 1
+    finally:
+        db.close()
+
+
+def test_sales_orders_fefo_batches_and_cycle_audit():
+    from datetime import timedelta, timezone
+
+    _reset_db()
+    db = SessionLocal()
+    try:
+        wh = create_warehouse(
+            WarehouseCreate(name="Audit Hub", code="WH-AUD", location="Denver, CO", capacity=2000),
+            db=db,
+        )
+        prod = create_product(
+            ProductCreate(
+                sku="LOT-001",
+                name="Thermal Adhesive Labels",
+                category="Accessories",
+                unit_cost=10.0,
+                selling_price=24.0,
+                reorder_point=10,
+                safety_stock=5,
+                initial_stock=0,
+                initial_warehouse_id=wh.id,
+            ),
+            db=db,
+        )
+
+        # 1. Receive two batches with different expiry dates (FEFO)
+        now = datetime.now(timezone.utc).replace(tzinfo=None)
+        b_early = create_batch(
+            BatchCreate(
+                product_id=prod.id,
+                warehouse_id=wh.id,
+                lot_number="LOT-EARLY",
+                quantity=10,
+                expiry_date=now + timedelta(days=10),
+            ),
+            db=db,
+        )
+        b_late = create_batch(
+            BatchCreate(
+                product_id=prod.id,
+                warehouse_id=wh.id,
+                lot_number="LOT-LATE",
+                quantity=20,
+                expiry_date=now + timedelta(days=90),
+            ),
+            db=db,
+        )
+        assert b_early.expiry_status == "EXPIRING_SOON"
+        assert b_late.expiry_status == "OK"
+
+        batches_resp = list_batches(warning_days=30, include_empty=False, db=db)
+        assert batches_resp["summary"]["expiring_soon_batches"] == 1
+        assert batches_resp["items"][0].lot_number == "LOT-EARLY"  # FEFO order
+
+        # 2. Customer + Sales Order (DRAFT -> CONFIRMED reserves stock -> SHIPPED deducts FEFO!)
+        cust = create_customer(
+            CustomerCreate(name="Test Buyer LLC", email="buyer@test.local", address="100 Main St"),
+            db=db,
+        )
+        assert len(list_customers(include_archived=False, db=db)) == 1
+
+        so = create_sales_order(
+            SalesOrderCreate(
+                customer_id=cust.id,
+                warehouse_id=wh.id,
+                notes="Urgent order",
+                items=[SalesOrderItemCreate(product_id=prod.id, quantity=12, unit_price=24.0)],
+            ),
+            db=db,
+        )
+        assert so.total_amount == 288.0
+
+        so_conf = update_so_status(so.id, SalesOrderStatusUpdate(status="CONFIRMED"), db=db)
+        assert so_conf.status == "CONFIRMED"
+        p_after_conf = lookup_product_by_code("LOT-001", db=db)
+        assert p_after_conf.warehouse_stocks[0].reserved_qty == 12
+        assert p_after_conf.total_stock == 30
+
+        so_ship = update_so_status(so.id, SalesOrderStatusUpdate(status="SHIPPED"), db=db)
+        assert so_ship.status == "SHIPPED"
+        p_after_ship = lookup_product_by_code("LOT-001", db=db)
+        assert p_after_ship.warehouse_stocks[0].reserved_qty == 0
+        assert p_after_ship.total_stock == 18
+
+        # Verify FEFO deduction: LOT-EARLY (10u) fully consumed, LOT-LATE has 18u left!
+        rem_batches = list_batches(warning_days=30, include_empty=False, db=db)["items"]
+        assert len(rem_batches) == 1
+        assert rem_batches[0].lot_number == "LOT-LATE"
+        assert rem_batches[0].quantity == 18
+
+        # Manual batch write-off
+        after_wo = consume_batch(
+            rem_batches[0].id,
+            BatchConsumeRequest(quantity=3, movement_type="ADJUSTMENT", notes="Damaged box"),
+            db=db,
+        )
+        assert after_wo.quantity == 15
+
+        # 3. Cycle Counting & Physical Audit Mode
+        bins = get_audit_bins(warehouse_id=wh.id, db=db)
+        assert len(bins["bins"]) == 1
+        assert bins["bins"][0]["system_qty"] == 15
+
+        audit_res = reconcile_cycle_count(
+            CycleCountReconcileRequest(
+                warehouse_id=wh.id,
+                audit_reason="Routine Cycle Count",
+                notes="Q4 physical audit",
+                counts=[CycleCountEntry(product_id=prod.id, counted_qty=13, bin_location="A-05")],
+            ),
+            db=db,
+        )
+        assert audit_res["variances_found"] == 1
+        assert audit_res["net_unit_variance"] == -2
+        assert audit_res["net_value_impact"] == -20.0
+        assert lookup_product_by_code("LOT-001", db=db).total_stock == 13
     finally:
         db.close()

@@ -134,3 +134,65 @@ class PurchaseOrderItem(Base):
 
     purchase_order = relationship("PurchaseOrder", back_populates="items")
     product = relationship("Product")
+
+
+class Customer(Base):
+    __tablename__ = "customers"
+
+    id = Column(Integer, primary_key=True, index=True)
+    name = Column(String(150), nullable=False)
+    email = Column(String(150), nullable=True)
+    phone = Column(String(50), nullable=True)
+    address = Column(String(250), default="")
+    is_archived = Column(Boolean, default=False, nullable=False)
+    created_at = Column(DateTime, default=utcnow)
+
+    sales_orders = relationship("SalesOrder", back_populates="customer")
+
+
+class SalesOrder(Base):
+    __tablename__ = "sales_orders"
+
+    id = Column(Integer, primary_key=True, index=True)
+    so_number = Column(String(50), unique=True, nullable=False, index=True)
+    customer_id = Column(Integer, ForeignKey("customers.id"), nullable=False)
+    warehouse_id = Column(Integer, ForeignKey("warehouses.id"), nullable=False)
+    # DRAFT -> CONFIRMED (reserves stock) -> SHIPPED (deducts stock) | CANCELLED
+    status = Column(String(32), default="DRAFT", nullable=False)
+    due_date = Column(DateTime, nullable=True)
+    notes = Column(Text, default="")
+    created_at = Column(DateTime, default=utcnow)
+    shipped_at = Column(DateTime, nullable=True)
+
+    customer = relationship("Customer", back_populates="sales_orders")
+    warehouse = relationship("Warehouse")
+    items = relationship("SalesOrderItem", back_populates="sales_order", cascade="all, delete-orphan")
+
+
+class SalesOrderItem(Base):
+    __tablename__ = "sales_order_items"
+
+    id = Column(Integer, primary_key=True, index=True)
+    sales_order_id = Column(Integer, ForeignKey("sales_orders.id"), nullable=False, index=True)
+    product_id = Column(Integer, ForeignKey("products.id"), nullable=False)
+    quantity = Column(Integer, nullable=False)
+    unit_price = Column(Float, nullable=False)
+
+    sales_order = relationship("SalesOrder", back_populates="items")
+    product = relationship("Product")
+
+
+class InventoryBatch(Base):
+    __tablename__ = "inventory_batches"
+
+    id = Column(Integer, primary_key=True, index=True)
+    product_id = Column(Integer, ForeignKey("products.id"), nullable=False, index=True)
+    warehouse_id = Column(Integer, ForeignKey("warehouses.id"), nullable=False, index=True)
+    lot_number = Column(String(64), nullable=False, index=True)
+    quantity = Column(Integer, default=0, nullable=False)
+    expiry_date = Column(DateTime, nullable=True, index=True)
+    received_at = Column(DateTime, default=utcnow)
+    notes = Column(Text, default="")
+
+    product = relationship("Product")
+    warehouse = relationship("Warehouse")

@@ -392,6 +392,113 @@ export interface SupplierScorecardItem {
   grade: "A" | "B" | "C" | "D" | "NEW";
 }
 
+export interface Customer {
+  id: number;
+  name: string;
+  email: string | null;
+  phone: string | null;
+  address: string;
+  is_archived?: boolean;
+  order_count: number;
+  total_revenue: number;
+}
+
+export interface SalesOrder {
+  id: number;
+  so_number: string;
+  customer_id: number;
+  customer_name: string;
+  customer_email: string | null;
+  customer_address: string;
+  warehouse_id: number;
+  warehouse_name: string;
+  warehouse_code: string;
+  status: "DRAFT" | "CONFIRMED" | "SHIPPED" | "CANCELLED";
+  due_date: string | null;
+  notes: string;
+  created_at: string;
+  shipped_at: string | null;
+  total_amount: number;
+  items: {
+    id: number;
+    product_id: number;
+    product_sku: string;
+    product_name: string;
+    quantity: number;
+    unit_price: number;
+    line_total: number;
+  }[];
+}
+
+export interface InventoryBatchItem {
+  id: number;
+  product_id: number;
+  product_sku: string;
+  product_name: string;
+  category: string;
+  unit_cost: number;
+  warehouse_id: number;
+  warehouse_name: string;
+  warehouse_code: string;
+  lot_number: string;
+  quantity: number;
+  batch_value: number;
+  expiry_date: string | null;
+  days_until_expiry: number | null;
+  expiry_status: "EXPIRED" | "EXPIRING_SOON" | "OK" | "NO_EXPIRY";
+  received_at: string;
+  notes: string;
+}
+
+export interface BatchesResponse {
+  warning_days: number;
+  summary: {
+    active_batches: number;
+    expired_batches: number;
+    expiring_soon_batches: number;
+    at_risk_units: number;
+    at_risk_value: number;
+  };
+  items: InventoryBatchItem[];
+}
+
+export interface AuditBinRow {
+  product_id: number;
+  sku: string;
+  product_name: string;
+  category: string;
+  bin_location: string;
+  system_qty: number;
+  reserved_qty: number;
+  unit_cost: number;
+}
+
+export interface AuditBinsResponse {
+  warehouse_id: number;
+  warehouse_code: string;
+  warehouse_name: string;
+  bins: AuditBinRow[];
+}
+
+export interface AuditReconcileResponse {
+  reference: string;
+  warehouse_code: string;
+  items_counted: number;
+  variances_found: number;
+  net_unit_variance: number;
+  net_value_impact: number;
+  adjustments: {
+    product_id: number;
+    sku: string;
+    product_name: string;
+    bin_location: string;
+    system_qty: number;
+    counted_qty: number;
+    variance: number;
+    value_impact: number;
+  }[];
+}
+
 export function getExportUrl(path: string): string {
   return `${API_BASE}${path}`;
 }
@@ -535,5 +642,59 @@ export const api = {
     }>("/api/ai/supplier-scorecard/calibrate", {
       method: "POST",
       body: JSON.stringify({ supplier_id: supplierId ?? null }),
+    }),
+  // Customers & Sales Orders
+  getCustomers: (includeArchived = false) =>
+    request<Customer[]>(`/api/customers${includeArchived ? "?include_archived=true" : ""}`),
+  createCustomer: (payload: Record<string, unknown>) =>
+    request<Customer>("/api/customers", { method: "POST", body: JSON.stringify(payload) }),
+  updateCustomer: (id: number, payload: Record<string, unknown>) =>
+    request<Customer>(`/api/customers/${id}`, { method: "PATCH", body: JSON.stringify(payload) }),
+  deleteCustomer: (id: number) =>
+    request<{ archived: boolean; id: number }>(`/api/customers/${id}`, { method: "DELETE" }),
+  getSalesOrders: () => request<SalesOrder[]>("/api/sales-orders"),
+  createSalesOrder: (payload: {
+    customer_id: number;
+    warehouse_id: number;
+    due_date?: string | null;
+    notes?: string;
+    items: { product_id: number; quantity: number; unit_price?: number }[];
+  }) =>
+    request<SalesOrder>("/api/sales-orders", { method: "POST", body: JSON.stringify(payload) }),
+  updateSOStatus: (soId: number, status: string) =>
+    request<SalesOrder>(`/api/sales-orders/${soId}/status`, {
+      method: "PATCH",
+      body: JSON.stringify({ status }),
+    }),
+  deleteSalesOrder: (soId: number) =>
+    request<{ deleted: boolean; id: number }>(`/api/sales-orders/${soId}`, { method: "DELETE" }),
+  // Batches / FEFO
+  getBatches: (warningDays = 30) => request<BatchesResponse>(`/api/batches?warning_days=${warningDays}`),
+  createBatch: (payload: {
+    product_id: number;
+    warehouse_id: number;
+    lot_number: string;
+    quantity: number;
+    expiry_date?: string | null;
+    notes?: string;
+  }) =>
+    request<InventoryBatchItem>("/api/batches", { method: "POST", body: JSON.stringify(payload) }),
+  consumeBatch: (batchId: number, payload: { quantity: number; movement_type: "OUT" | "ADJUSTMENT"; notes?: string }) =>
+    request<InventoryBatchItem>(`/api/batches/${batchId}/consume`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  // Cycle Counting & Physical Audit
+  getAuditBins: (warehouseId: number) =>
+    request<AuditBinsResponse>(`/api/audit/bins?warehouse_id=${warehouseId}`),
+  reconcileCycleCount: (payload: {
+    warehouse_id: number;
+    audit_reason: string;
+    notes?: string;
+    counts: { product_id: number; counted_qty: number; bin_location?: string; reason?: string }[];
+  }) =>
+    request<AuditReconcileResponse>("/api/audit/reconcile", {
+      method: "POST",
+      body: JSON.stringify(payload),
     }),
 };
