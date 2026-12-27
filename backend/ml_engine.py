@@ -140,7 +140,7 @@ def aggregate_demand_forecast(db: Session, horizon_days: int = 14) -> Dict[str, 
 
 
 def compute_reorder_recommendations(db: Session) -> List[Dict[str, Any]]:
-    products = db.query(Product).all()
+    products = db.query(Product).filter(Product.is_archived == False).all()  # noqa: E712
     recommendations: List[Dict[str, Any]] = []
 
     for product in products:
@@ -306,7 +306,7 @@ def detect_anomalies(db: Session, lookback_days: int = 90) -> List[Dict[str, Any
 
 
 def compute_abc_xyz_classification(db: Session, lookback_days: int = 90) -> List[Dict[str, Any]]:
-    products = db.query(Product).all()
+    products = db.query(Product).filter(Product.is_archived == False).all()  # noqa: E712
     if not products:
         return []
 
@@ -395,7 +395,7 @@ def answer_offline_query(db: Session, query_text: str) -> Dict[str, Any]:
         }
 
     # Check if user asked about a specific product
-    products = db.query(Product).all()
+    products = db.query(Product).filter(Product.is_archived == False).all()  # noqa: E712
     corpus_labels = [intent for intent, _ in _INTENT_CORPUS]
     corpus_texts = [text for _, text in _INTENT_CORPUS]
 
@@ -484,7 +484,7 @@ def answer_offline_query(db: Session, query_text: str) -> Dict[str, Any]:
         }
 
     if best_label == "warehouse_summary":
-        warehouses = db.query(Warehouse).all()
+        warehouses = db.query(Warehouse).filter(Warehouse.is_archived == False).all()  # noqa: E712
         items = []
         for wh in warehouses:
             levels = db.query(InventoryLevel).filter(InventoryLevel.warehouse_id == wh.id).all()

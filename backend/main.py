@@ -5,6 +5,8 @@ from typing import List, Optional
 
 from fastapi import Depends, FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import Response
+from sqlalchemy import inspect as sa_inspect, text as sa_text
 from sqlalchemy.orm import Session
 
 from database import Base, engine, get_db
@@ -19,8 +21,10 @@ from models import (
 )
 from schemas import (
     WarehouseCreate,
+    WarehouseUpdate,
     WarehouseOut,
     SupplierCreate,
+    SupplierUpdate,
     SupplierOut,
     ProductCreate,
     ProductUpdate,
@@ -34,6 +38,8 @@ from schemas import (
     PurchaseOrderItemOut,
     PurchaseOrderStatusUpdate,
     QueryRequest,
+    BulkImportRequest,
+    BulkImportResult,
 )
 from ml_engine import (
     forecast_product_demand,
@@ -43,15 +49,41 @@ from ml_engine import (
     compute_abc_xyz_classification,
     answer_offline_query,
 )
+from import_export import (
+    TEMPLATES,
+    build_po_csv,
+    import_products,
+    import_stock_counts,
+    import_suppliers,
+    parse_tabular_file,
+    rows_to_csv_bytes,
+)
 
 
 def _utcnow() -> datetime:
     return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
+def _ensure_schema_columns():
+    """Lightweight idempotent migration so existing SQLite/Postgres DBs gain new columns."""
+    inspector = sa_inspect(engine)
+    dialect = engine.dialect.name
+    default_expr = "0" if dialect == "sqlite" else "FALSE"
+    for table in ("warehouses", "suppliers", "products"):
+        if not inspector.has_table(table):
+            continue
+        existing_cols = {c["name"] for c in inspector.get_columns(table)}
+        if "is_archived" not in existing_cols:
+            with engine.begin() as conn:
+                conn.execute(
+                    sa_text(f"ALTER TABLE {table} ADD COLUMN is_archived BOOLEAN NOT NULL DEFAULT {default_expr}")
+                )
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     Base.metadata.create_all(bind=engine)
+    _ensure_schema_columns()
     yield
 
 
@@ -115,6 +147,7 @@ def _serialize_product(p: Product) -> ProductOut:
         total_stock=total_stock,
         inventory_value=round(total_stock * p.unit_cost, 2),
         status=status,
+        is_archived=bool(p.is_archived),
         warehouse_stocks=stocks,
     )
 
@@ -161,9 +194,9 @@ def health_check():
 # ---------------- DASHBOARD SUMMARY ----------------
 @app.get("/api/dashboard/overview")
 def dashboard_overview(db: Session = Depends(get_db)):
-    products = db.query(Product).all()
-    warehouses = db.query(Warehouse).all()
-    suppliers_count = db.query(Supplier).count()
+    products = db.query(Product).filter(Product.is_archived == False).all()  # noqa: E712
+    warehouses = db.query(Warehouse).filter(Warehouse.is_archived == False).all()  # noqa: E712
+    suppliers_count = db.query(Supplier).filter(Supplier.is_archived == False).count()  # noqa: E712
     open_pos = db.query(PurchaseOrder).filter(PurchaseOrder.status.in_(["DRAFT", "ORDERED"])).count()
     seven_days_ago = _utcnow() - timedelta(days=7)
     recent_movements_7d = db.query(StockMovement).filter(StockMovement.created_at >= seven_days_ago).count()
@@ -255,27 +288,30 @@ def dashboard_overview(db: Session = Depends(get_db)):
 
 
 # ---------------- WAREHOUSES ----------------
+def _serialize_warehouse(wh: Warehouse) -> WarehouseOut:
+    units = sum(l.quantity_on_hand for l in wh.inventory_levels)
+    value = sum(l.quantity_on_hand * (l.product.unit_cost if l.product else 0.0) for l in wh.inventory_levels)
+    util = round((units / max(wh.capacity, 1)) * 100.0, 1)
+    return WarehouseOut(
+        id=wh.id,
+        name=wh.name,
+        code=wh.code,
+        location=wh.location,
+        capacity=wh.capacity,
+        is_archived=bool(wh.is_archived),
+        total_units=units,
+        total_value=round(value, 2),
+        utilization_pct=util,
+    )
+
+
 @app.get("/api/warehouses", response_model=List[WarehouseOut])
-def list_warehouses(db: Session = Depends(get_db)):
-    warehouses = db.query(Warehouse).all()
-    out = []
-    for wh in warehouses:
-        units = sum(l.quantity_on_hand for l in wh.inventory_levels)
-        value = sum(l.quantity_on_hand * (l.product.unit_cost if l.product else 0.0) for l in wh.inventory_levels)
-        util = round((units / max(wh.capacity, 1)) * 100.0, 1)
-        out.append(
-            WarehouseOut(
-                id=wh.id,
-                name=wh.name,
-                code=wh.code,
-                location=wh.location,
-                capacity=wh.capacity,
-                total_units=units,
-                total_value=round(value, 2),
-                utilization_pct=util,
-            )
-        )
-    return out
+def list_warehouses(include_archived: bool = Query(default=False), db: Session = Depends(get_db)):
+    q = db.query(Warehouse)
+    if not include_archived:
+        q = q.filter(Warehouse.is_archived == False)  # noqa: E712
+    warehouses = q.order_by(Warehouse.code.asc()).all()
+    return [_serialize_warehouse(wh) for wh in warehouses]
 
 
 @app.post("/api/warehouses", response_model=WarehouseOut, status_code=201)
@@ -286,22 +322,53 @@ def create_warehouse(payload: WarehouseCreate, db: Session = Depends(get_db)):
     db.add(wh)
     db.commit()
     db.refresh(wh)
-    return WarehouseOut(
-        id=wh.id,
-        name=wh.name,
-        code=wh.code,
-        location=wh.location,
-        capacity=wh.capacity,
-        total_units=0,
-        total_value=0.0,
-        utilization_pct=0.0,
-    )
+    return _serialize_warehouse(wh)
+
+
+@app.patch("/api/warehouses/{warehouse_id}", response_model=WarehouseOut)
+def update_warehouse(warehouse_id: int, payload: WarehouseUpdate, db: Session = Depends(get_db)):
+    wh = db.query(Warehouse).filter(Warehouse.id == warehouse_id).first()
+    if not wh:
+        raise HTTPException(status_code=404, detail="Warehouse not found")
+    updates = payload.model_dump(exclude_unset=True)
+    if "code" in updates and updates["code"] != wh.code:
+        if db.query(Warehouse).filter(Warehouse.code == updates["code"], Warehouse.id != wh.id).first():
+            raise HTTPException(status_code=400, detail="Warehouse code already exists")
+    for k, v in updates.items():
+        setattr(wh, k, v)
+    db.commit()
+    db.refresh(wh)
+    return _serialize_warehouse(wh)
+
+
+@app.delete("/api/warehouses/{warehouse_id}")
+def delete_warehouse(warehouse_id: int, hard: bool = Query(default=False), db: Session = Depends(get_db)):
+    wh = db.query(Warehouse).filter(Warehouse.id == warehouse_id).first()
+    if not wh:
+        raise HTTPException(status_code=404, detail="Warehouse not found")
+    if hard:
+        has_moves = db.query(StockMovement).filter(StockMovement.warehouse_id == wh.id).first() is not None
+        has_pos = db.query(PurchaseOrder).filter(PurchaseOrder.warehouse_id == wh.id).first() is not None
+        if has_moves or has_pos:
+            raise HTTPException(
+                status_code=400,
+                detail="Cannot permanently delete warehouse with movement or PO history. Archive it instead.",
+            )
+        db.delete(wh)
+        db.commit()
+        return {"deleted": True, "id": warehouse_id}
+    wh.is_archived = True
+    db.commit()
+    return {"archived": True, "id": warehouse_id}
 
 
 # ---------------- SUPPLIERS ----------------
 @app.get("/api/suppliers", response_model=List[SupplierOut])
-def list_suppliers(db: Session = Depends(get_db)):
-    return db.query(Supplier).order_by(Supplier.name.asc()).all()
+def list_suppliers(include_archived: bool = Query(default=False), db: Session = Depends(get_db)):
+    q = db.query(Supplier)
+    if not include_archived:
+        q = q.filter(Supplier.is_archived == False)  # noqa: E712
+    return q.order_by(Supplier.name.asc()).all()
 
 
 @app.post("/api/suppliers", response_model=SupplierOut, status_code=201)
@@ -313,14 +380,51 @@ def create_supplier(payload: SupplierCreate, db: Session = Depends(get_db)):
     return sup
 
 
+@app.patch("/api/suppliers/{supplier_id}", response_model=SupplierOut)
+def update_supplier(supplier_id: int, payload: SupplierUpdate, db: Session = Depends(get_db)):
+    sup = db.query(Supplier).filter(Supplier.id == supplier_id).first()
+    if not sup:
+        raise HTTPException(status_code=404, detail="Supplier not found")
+    for k, v in payload.model_dump(exclude_unset=True).items():
+        setattr(sup, k, v)
+    db.commit()
+    db.refresh(sup)
+    return sup
+
+
+@app.delete("/api/suppliers/{supplier_id}")
+def delete_supplier(supplier_id: int, hard: bool = Query(default=False), db: Session = Depends(get_db)):
+    sup = db.query(Supplier).filter(Supplier.id == supplier_id).first()
+    if not sup:
+        raise HTTPException(status_code=404, detail="Supplier not found")
+    if hard:
+        has_pos = db.query(PurchaseOrder).filter(PurchaseOrder.supplier_id == sup.id).first() is not None
+        if has_pos:
+            raise HTTPException(
+                status_code=400,
+                detail="Cannot permanently delete supplier with Purchase Order history. Archive it instead.",
+            )
+        for p in sup.products:
+            p.supplier_id = None
+        db.delete(sup)
+        db.commit()
+        return {"deleted": True, "id": supplier_id}
+    sup.is_archived = True
+    db.commit()
+    return {"archived": True, "id": supplier_id}
+
+
 # ---------------- PRODUCTS ----------------
 @app.get("/api/products", response_model=List[ProductOut])
 def list_products(
     search: Optional[str] = Query(default=None),
     category: Optional[str] = Query(default=None),
+    include_archived: bool = Query(default=False),
     db: Session = Depends(get_db),
 ):
     q = db.query(Product)
+    if not include_archived:
+        q = q.filter(Product.is_archived == False)  # noqa: E712
     if category and category != "ALL":
         q = q.filter(Product.category == category)
     products = q.order_by(Product.sku.asc()).all()
@@ -330,6 +434,19 @@ def list_products(
             p for p in products if s in p.sku.lower() or s in p.name.lower() or s in p.category.lower()
         ]
     return [_serialize_product(p) for p in products]
+
+
+@app.get("/api/products/lookup/{code}", response_model=ProductOut)
+def lookup_product_by_code(code: str, db: Session = Depends(get_db)):
+    raw = (code or "").strip()
+    # Support QR payloads encoded as "SKU|BIN" or "SKU|WH|BIN"
+    sku_part = raw.split("|")[0].strip()
+    if not sku_part:
+        raise HTTPException(status_code=404, detail="Empty barcode/SKU")
+    p = db.query(Product).filter(Product.sku.ilike(sku_part)).first()
+    if not p:
+        raise HTTPException(status_code=404, detail=f"No product found matching '{sku_part}'")
+    return _serialize_product(p)
 
 
 @app.post("/api/products", response_model=ProductOut, status_code=201)
@@ -379,11 +496,43 @@ def update_product(product_id: int, payload: ProductUpdate, db: Session = Depend
     p = db.query(Product).filter(Product.id == product_id).first()
     if not p:
         raise HTTPException(status_code=404, detail="Product not found")
-    for k, v in payload.model_dump(exclude_unset=True).items():
+    updates = payload.model_dump(exclude_unset=True)
+    bin_location = updates.pop("bin_location", None)
+    warehouse_id = updates.pop("warehouse_id", None)
+    if "sku" in updates and updates["sku"] != p.sku:
+        if db.query(Product).filter(Product.sku == updates["sku"], Product.id != p.id).first():
+            raise HTTPException(status_code=400, detail="SKU already exists")
+    for k, v in updates.items():
         setattr(p, k, v)
+    if bin_location is not None:
+        target_wh_id = warehouse_id or (p.inventory_levels[0].warehouse_id if p.inventory_levels else None)
+        if target_wh_id is not None:
+            lvl = _get_or_create_level(db, p.id, target_wh_id)
+            lvl.bin_location = bin_location.strip() or "A-01"
     db.commit()
     db.refresh(p)
     return _serialize_product(p)
+
+
+@app.delete("/api/products/{product_id}")
+def delete_product(product_id: int, hard: bool = Query(default=False), db: Session = Depends(get_db)):
+    p = db.query(Product).filter(Product.id == product_id).first()
+    if not p:
+        raise HTTPException(status_code=404, detail="Product not found")
+    if hard:
+        has_moves = db.query(StockMovement).filter(StockMovement.product_id == p.id).first() is not None
+        has_po_items = db.query(PurchaseOrderItem).filter(PurchaseOrderItem.product_id == p.id).first() is not None
+        if has_moves or has_po_items:
+            raise HTTPException(
+                status_code=400,
+                detail="Cannot permanently delete product with movement or PO history. Archive it instead.",
+            )
+        db.delete(p)
+        db.commit()
+        return {"deleted": True, "id": product_id}
+    p.is_archived = True
+    db.commit()
+    return {"archived": True, "id": product_id}
 
 
 # ---------------- STOCK MOVEMENTS ----------------
@@ -567,12 +716,18 @@ def create_purchase_order(payload: PurchaseOrderCreate, db: Session = Depends(ge
 
     count = db.query(PurchaseOrder).count() + 1
     po_num = f"PO-{_utcnow().strftime('%Y%m%d')}-{count:03d}"
+    while db.query(PurchaseOrder).filter(PurchaseOrder.po_number == po_num).first():
+        count += 1
+        po_num = f"PO-{_utcnow().strftime('%Y%m%d')}-{count:03d}"
+    exp_date = payload.expected_date
+    if exp_date is not None and exp_date.tzinfo is not None:
+        exp_date = exp_date.astimezone(timezone.utc).replace(tzinfo=None)
     po = PurchaseOrder(
         po_number=po_num,
         supplier_id=supplier.id,
         warehouse_id=warehouse.id,
         status="DRAFT",
-        expected_date=_utcnow() + timedelta(days=supplier.lead_time_days),
+        expected_date=exp_date or (_utcnow() + timedelta(days=supplier.lead_time_days)),
         notes=payload.notes,
     )
     db.add(po)
@@ -630,6 +785,229 @@ def update_po_status(po_id: int, payload: PurchaseOrderStatusUpdate, db: Session
     db.commit()
     db.refresh(po)
     return _serialize_po(po)
+
+
+@app.delete("/api/purchase-orders/{po_id}")
+def delete_purchase_order(po_id: int, db: Session = Depends(get_db)):
+    po = db.query(PurchaseOrder).filter(PurchaseOrder.id == po_id).first()
+    if not po:
+        raise HTTPException(status_code=404, detail="Purchase order not found")
+    if po.status not in ("DRAFT", "CANCELLED"):
+        raise HTTPException(status_code=400, detail="Only DRAFT or CANCELLED purchase orders can be deleted")
+    db.delete(po)
+    db.commit()
+    return {"deleted": True, "id": po_id}
+
+
+# ---------------- CSV / EXCEL BULK IMPORT & EXPORT ----------------
+@app.get("/api/import/template/{entity}")
+def download_import_template(entity: str):
+    key = entity.lower().strip()
+    if key not in TEMPLATES:
+        raise HTTPException(status_code=400, detail="Entity must be products, stock-counts, or suppliers")
+    headers, sample_rows = TEMPLATES[key]
+    csv_bytes = rows_to_csv_bytes(headers, sample_rows)
+    return Response(
+        content=csv_bytes,
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="enivac_{key}_template.csv"'},
+    )
+
+
+@app.post("/api/import/{entity}", response_model=BulkImportResult)
+def bulk_import(entity: str, payload: BulkImportRequest, db: Session = Depends(get_db)):
+    key = entity.lower().strip()
+    if key not in ("products", "stock-counts", "suppliers"):
+        raise HTTPException(status_code=400, detail="Entity must be products, stock-counts, or suppliers")
+    try:
+        columns, rows = parse_tabular_file(payload.filename, payload.content_base64)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    if not columns:
+        raise HTTPException(status_code=400, detail="Uploaded file appears to be empty")
+
+    if key == "products":
+        return import_products(db, columns, rows, dry_run=payload.dry_run, update_existing=payload.update_existing)
+    if key == "stock-counts":
+        return import_stock_counts(db, columns, rows, dry_run=payload.dry_run)
+    return import_suppliers(db, columns, rows, dry_run=payload.dry_run, update_existing=payload.update_existing)
+
+
+@app.get("/api/export/inventory")
+def export_inventory_csv(include_archived: bool = Query(default=False), db: Session = Depends(get_db)):
+    q = db.query(Product)
+    if not include_archived:
+        q = q.filter(Product.is_archived == False)  # noqa: E712
+    products = q.order_by(Product.sku.asc()).all()
+    headers = [
+        "SKU",
+        "Product Name",
+        "Category",
+        "Supplier",
+        "Unit Cost",
+        "Selling Price",
+        "Total Stock",
+        "Inventory Value",
+        "Reorder Point",
+        "Safety Stock",
+        "Status",
+        "Archived",
+        "Warehouse Breakdown",
+    ]
+    rows = []
+    for p in products:
+        ser = _serialize_product(p)
+        wh_str = "; ".join(f"{w.warehouse_code}:{w.quantity_on_hand} ({w.bin_location})" for w in ser.warehouse_stocks)
+        rows.append(
+            [
+                ser.sku,
+                ser.name,
+                ser.category,
+                ser.supplier_name or "",
+                f"{ser.unit_cost:.2f}",
+                f"{ser.selling_price:.2f}",
+                ser.total_stock,
+                f"{ser.inventory_value:.2f}",
+                ser.reorder_point,
+                ser.safety_stock,
+                ser.status,
+                "Yes" if ser.is_archived else "No",
+                wh_str,
+            ]
+        )
+    fname = f"enivac_inventory_{_utcnow().strftime('%Y%m%d')}.csv"
+    return Response(
+        content=rows_to_csv_bytes(headers, rows),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{fname}"'},
+    )
+
+
+@app.get("/api/export/ledger")
+def export_ledger_csv(limit: int = Query(default=1000, le=5000), db: Session = Depends(get_db)):
+    moves = db.query(StockMovement).order_by(StockMovement.created_at.desc()).limit(limit).all()
+    headers = ["Date (UTC)", "SKU", "Product Name", "Warehouse", "Type", "Quantity", "Unit Price", "Reference", "Notes"]
+    rows = [
+        [
+            m.created_at.strftime("%Y-%m-%d %H:%M:%S"),
+            m.product.sku if m.product else "",
+            m.product.name if m.product else "",
+            m.warehouse.name if m.warehouse else "",
+            m.movement_type,
+            m.quantity,
+            f"{m.unit_price:.2f}",
+            m.reference or "",
+            m.notes or "",
+        ]
+        for m in moves
+    ]
+    fname = f"enivac_ledger_{_utcnow().strftime('%Y%m%d')}.csv"
+    return Response(
+        content=rows_to_csv_bytes(headers, rows),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{fname}"'},
+    )
+
+
+@app.get("/api/export/reorders")
+def export_reorders_csv(db: Session = Depends(get_db)):
+    recs = compute_reorder_recommendations(db)
+    headers = [
+        "SKU",
+        "Product Name",
+        "Category",
+        "Supplier",
+        "Available Stock",
+        "Lead Time (d)",
+        "Avg Daily Demand",
+        "30d Forecast",
+        "Trend",
+        "Dynamic Safety Stock",
+        "Dynamic Reorder Point",
+        "Days Until Stockout",
+        "Risk Level",
+        "Recommended Order Qty",
+        "Estimated PO Cost",
+    ]
+    rows = [
+        [
+            r["sku"],
+            r["product_name"],
+            r["category"],
+            r["supplier_name"],
+            r["current_stock"],
+            r["lead_time_days"],
+            r["avg_daily_demand"],
+            r["predicted_30d_demand"],
+            r["trend_direction"],
+            r["dynamic_safety_stock"],
+            r["dynamic_reorder_point"],
+            r["days_until_stockout"],
+            r["risk_level"],
+            r["recommended_order_qty"],
+            f"{r['estimated_po_cost']:.2f}",
+        ]
+        for r in recs
+    ]
+    fname = f"enivac_reorders_{_utcnow().strftime('%Y%m%d')}.csv"
+    return Response(
+        content=rows_to_csv_bytes(headers, rows),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{fname}"'},
+    )
+
+
+@app.get("/api/export/abc-xyz")
+def export_abc_xyz_csv(db: Session = Depends(get_db)):
+    data = compute_abc_xyz_classification(db)
+    headers = [
+        "Segment",
+        "ABC",
+        "XYZ",
+        "SKU",
+        "Product Name",
+        "Category",
+        "90d Units Sold",
+        "90d Revenue",
+        "Revenue Share %",
+        "CV",
+        "Recommended Strategy",
+    ]
+    rows = [
+        [
+            r["segment"],
+            r["abc"],
+            r["xyz"],
+            r["sku"],
+            r["product_name"],
+            r["category"],
+            r["units_sold_90d"],
+            f"{r['revenue_90d']:.2f}",
+            r["revenue_share_pct"],
+            r["cv"] if r["cv"] is not None else "",
+            r["strategy"],
+        ]
+        for r in data
+    ]
+    fname = f"enivac_abc_xyz_{_utcnow().strftime('%Y%m%d')}.csv"
+    return Response(
+        content=rows_to_csv_bytes(headers, rows),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{fname}"'},
+    )
+
+
+@app.get("/api/export/purchase-order/{po_id}")
+def export_purchase_order_csv(po_id: int, db: Session = Depends(get_db)):
+    po = db.query(PurchaseOrder).filter(PurchaseOrder.id == po_id).first()
+    if not po:
+        raise HTTPException(status_code=404, detail="Purchase order not found")
+    return Response(
+        content=build_po_csv(po),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{po.po_number}.csv"'},
+    )
 
 
 # ---------------- LOCAL AI / ML ENDPOINTS (ZERO EXTERNAL APIs) ----------------

@@ -23,9 +23,20 @@ import {
   Activity,
   PieChart as PieChartIcon,
   Sparkles,
+  Pencil,
+  Archive,
+  ArchiveRestore,
+  Trash2,
+  Download,
+  Upload,
+  ScanBarcode,
+  Tag,
+  Printer,
+  FileDown,
 } from "lucide-react";
 import {
   api,
+  downloadFile,
   type DashboardOverview,
   type Product,
   type Warehouse,
@@ -40,6 +51,11 @@ import {
 import { ForecastChart } from "@/components/ForecastChart";
 import { CategoryValueChart } from "@/components/CategoryValueChart";
 import { OfflineQueryBar } from "@/components/OfflineQueryBar";
+import { ManualPOModal } from "@/components/ManualPOModal";
+import { BulkImportExportModal } from "@/components/BulkImportExportModal";
+import { ScannerModal } from "@/components/ScannerModal";
+import { LabelPrintModal } from "@/components/LabelPrintModal";
+import { printPurchaseOrder } from "@/lib/barcode";
 
 type TabId = "overview" | "inventory" | "forecast" | "intelligence" | "operations";
 
@@ -63,6 +79,7 @@ export default function ErpApp() {
   // Inventory filters
   const [search, setSearch] = useState("");
   const [categoryFilter, setCategoryFilter] = useState("ALL");
+  const [showArchived, setShowArchived] = useState(false);
 
   // Forecast studio state
   const [selectedProductId, setSelectedProductId] = useState<number | null>(null);
@@ -75,6 +92,44 @@ export default function ErpApp() {
   const [showMoveModal, setShowMoveModal] = useState(false);
   const [showAddWarehouse, setShowAddWarehouse] = useState(false);
   const [showAddSupplier, setShowAddSupplier] = useState(false);
+  const [showManualPO, setShowManualPO] = useState(false);
+  const [importExportModal, setImportExportModal] = useState<{
+    open: boolean;
+    mode: "import" | "export";
+    entity: "products" | "stock-counts" | "suppliers";
+  }>({ open: false, mode: "import", entity: "products" });
+  const [showScanner, setShowScanner] = useState(false);
+  const [labelModal, setLabelModal] = useState<{ open: boolean; selectedIds?: number[] }>({ open: false });
+
+  // Inline Edit Modals
+  const [editingProduct, setEditingProduct] = useState<{
+    id: number;
+    sku: string;
+    name: string;
+    category: string;
+    unit_cost: string;
+    selling_price: string;
+    reorder_point: string;
+    safety_stock: string;
+    supplier_id: string;
+    bin_location: string;
+    warehouse_id: string;
+  } | null>(null);
+  const [editingWarehouse, setEditingWarehouse] = useState<{
+    id: number;
+    name: string;
+    code: string;
+    location: string;
+    capacity: string;
+  } | null>(null);
+  const [editingSupplier, setEditingSupplier] = useState<{
+    id: number;
+    name: string;
+    email: string;
+    phone: string;
+    lead_time_days: string;
+    reliability_score: string;
+  } | null>(null);
 
   // Forms
   const [newWarehouse, setNewWarehouse] = useState({
@@ -125,9 +180,9 @@ export default function ErpApp() {
     try {
       const [ov, prods, whs, sups, mvs, pos, recs, anoms, abc] = await Promise.all([
         api.getOverview(),
-        api.getProducts(),
-        api.getWarehouses(),
-        api.getSuppliers(),
+        api.getProducts(undefined, undefined, showArchived),
+        api.getWarehouses(showArchived),
+        api.getSuppliers(showArchived),
         api.getMovements(50),
         api.getPurchaseOrders(),
         api.getReorderRecommendations(),
@@ -169,7 +224,7 @@ export default function ErpApp() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [showArchived]);
 
   useEffect(() => {
     setMounted(true);
@@ -203,6 +258,131 @@ export default function ErpApp() {
       await loadAll();
     } catch (e) {
       showToast(e instanceof Error ? e.message : "Failed to update PO");
+    }
+  };
+
+  const handleDeletePO = async (po: PurchaseOrder) => {
+    try {
+      await api.deletePurchaseOrder(po.id);
+      showToast(`Deleted ${po.po_number}`);
+      await loadAll();
+    } catch (e) {
+      showToast(e instanceof Error ? e.message : "Failed to delete PO");
+    }
+  };
+
+  const handleExportCsv = async (path: string, fallback: string, label: string) => {
+    try {
+      await downloadFile(path, fallback);
+      showToast(`Exported ${label}`);
+    } catch (e) {
+      showToast(e instanceof Error ? e.message : "Export failed");
+    }
+  };
+
+  const handleSaveEditProduct = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingProduct) return;
+    try {
+      await api.updateProduct(editingProduct.id, {
+        sku: editingProduct.sku.trim(),
+        name: editingProduct.name.trim(),
+        category: editingProduct.category.trim(),
+        unit_cost: Number(editingProduct.unit_cost),
+        selling_price: Number(editingProduct.selling_price),
+        reorder_point: Number(editingProduct.reorder_point),
+        safety_stock: Number(editingProduct.safety_stock),
+        supplier_id: editingProduct.supplier_id ? Number(editingProduct.supplier_id) : null,
+        bin_location: editingProduct.bin_location.trim() || undefined,
+        warehouse_id: editingProduct.warehouse_id ? Number(editingProduct.warehouse_id) : undefined,
+      });
+      setEditingProduct(null);
+      showToast("Product updated");
+      await loadAll();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Failed to update product");
+    }
+  };
+
+  const handleArchiveToggleProduct = async (p: Product) => {
+    try {
+      if (p.is_archived) {
+        await api.updateProduct(p.id, { is_archived: false });
+        showToast(`Restored ${p.sku}`);
+      } else {
+        await api.deleteProduct(p.id, false);
+        showToast(`Archived ${p.sku}`);
+      }
+      await loadAll();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Failed to update product status");
+    }
+  };
+
+  const handleSaveEditWarehouse = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingWarehouse) return;
+    try {
+      await api.updateWarehouse(editingWarehouse.id, {
+        name: editingWarehouse.name.trim(),
+        code: editingWarehouse.code.trim().toUpperCase(),
+        location: editingWarehouse.location.trim(),
+        capacity: Number(editingWarehouse.capacity),
+      });
+      setEditingWarehouse(null);
+      showToast("Warehouse updated");
+      await loadAll();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Failed to update warehouse");
+    }
+  };
+
+  const handleArchiveToggleWarehouse = async (wh: Warehouse) => {
+    try {
+      if (wh.is_archived) {
+        await api.updateWarehouse(wh.id, { is_archived: false });
+        showToast(`Restored ${wh.name}`);
+      } else {
+        await api.deleteWarehouse(wh.id, false);
+        showToast(`Archived ${wh.name}`);
+      }
+      await loadAll();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Failed to update warehouse");
+    }
+  };
+
+  const handleSaveEditSupplier = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingSupplier) return;
+    try {
+      await api.updateSupplier(editingSupplier.id, {
+        name: editingSupplier.name.trim(),
+        email: editingSupplier.email.trim() || null,
+        phone: editingSupplier.phone.trim() || null,
+        lead_time_days: Number(editingSupplier.lead_time_days),
+        reliability_score: Number(editingSupplier.reliability_score),
+      });
+      setEditingSupplier(null);
+      showToast("Supplier updated");
+      await loadAll();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Failed to update supplier");
+    }
+  };
+
+  const handleArchiveToggleSupplier = async (s: Supplier) => {
+    try {
+      if (s.is_archived) {
+        await api.updateSupplier(s.id, { is_archived: false });
+        showToast(`Restored ${s.name}`);
+      } else {
+        await api.deleteSupplier(s.id, false);
+        showToast(`Archived ${s.name}`);
+      }
+      await loadAll();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Failed to update supplier");
     }
   };
 
@@ -404,7 +584,21 @@ export default function ErpApp() {
               </div>
               <p className="mt-0.5 text-xs font-medium text-slate-700">Real-Time Inventory, Multi-Warehouse Operations & Offline Predictive Intelligence</p>
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                onClick={() => setShowScanner(true)}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-300 bg-cyan-50 px-3 py-1.5 text-xs font-semibold text-cyan-800 transition hover:bg-cyan-100"
+                title="Scan USB Barcode or Webcam QR"
+              >
+                <ScanBarcode className="h-3.5 w-3.5" /> Scan Barcode / QR
+              </button>
+              <button
+                onClick={() => setImportExportModal({ open: true, mode: "import", entity: "products" })}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-50"
+                title="Bulk CSV/Excel Import & Report Exports"
+              >
+                <Upload className="h-3.5 w-3.5 text-indigo-600" /> Import / Export
+              </button>
               <button
                 onClick={loadAll}
                 className="rounded-lg border border-slate-200 bg-white p-1.5 text-slate-500 transition hover:bg-slate-50 hover:text-slate-900"
@@ -749,9 +943,38 @@ export default function ErpApp() {
                           </option>
                         ))}
                       </select>
+                      <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700">
+                        <input
+                          type="checkbox"
+                          checked={showArchived}
+                          onChange={(e) => setShowArchived(e.target.checked)}
+                          className="rounded border-slate-300 text-indigo-600"
+                        />
+                        Show Archived
+                      </label>
                     </div>
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       <span className="text-xs text-slate-500">Showing {filteredProducts.length} SKUs</span>
+                      <button
+                        onClick={() => setLabelModal({ open: true })}
+                        className="flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                      >
+                        <Tag className="h-3.5 w-3.5 text-violet-600" />
+                        Print Labels
+                      </button>
+                      <button
+                        onClick={() =>
+                          handleExportCsv(
+                            `/api/export/inventory${showArchived ? "?include_archived=true" : ""}`,
+                            "enivac_inventory.csv",
+                            "Inventory CSV"
+                          )
+                        }
+                        className="flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                      >
+                        <Download className="h-3.5 w-3.5 text-emerald-600" />
+                        Export CSV
+                      </button>
                       <button
                         onClick={() => setShowMoveModal(true)}
                         className="flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
@@ -780,13 +1003,24 @@ export default function ErpApp() {
                           <th className="px-4 py-3 text-right">Cost / Price</th>
                           <th className="px-4 py-3 text-right">Value</th>
                           <th className="px-4 py-3">Status</th>
+                          <th className="px-4 py-3 text-right">Actions</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100">
                         {filteredProducts.map((p) => (
-                          <tr key={p.id} className="hover:bg-slate-50/80">
+                          <tr
+                            key={p.id}
+                            className={`hover:bg-slate-50/80 ${p.is_archived ? "bg-slate-50/60 opacity-65" : ""}`}
+                          >
                             <td className="px-4 py-3">
-                              <div className="font-semibold text-slate-900">{p.name}</div>
+                              <div className="flex items-center gap-1.5 font-semibold text-slate-900">
+                                {p.name}
+                                {p.is_archived && (
+                                  <span className="rounded bg-slate-200 px-1.5 py-0.5 text-[9px] font-bold uppercase text-slate-600">
+                                    Archived
+                                  </span>
+                                )}
+                              </div>
                               <div className="text-[11px] text-slate-500">
                                 {p.sku} • {p.supplier_name || "No supplier"}
                               </div>
@@ -799,7 +1033,8 @@ export default function ErpApp() {
                                     key={ws.warehouse_id}
                                     className="rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] text-slate-600"
                                   >
-                                    {ws.warehouse_code}: <strong className="text-slate-900">{ws.quantity_on_hand}</strong>
+                                    {ws.warehouse_code}: <strong className="text-slate-900">{ws.quantity_on_hand}</strong>{" "}
+                                    <span className="text-[10px] text-slate-400">({ws.bin_location})</span>
                                   </span>
                                 ))}
                               </div>
@@ -814,6 +1049,53 @@ export default function ErpApp() {
                             <td className="px-4 py-3">
                               <RiskBadge risk={p.status} />
                             </td>
+                            <td className="px-4 py-3 text-right">
+                              <div className="inline-flex items-center justify-end gap-1">
+                                <button
+                                  onClick={() =>
+                                    setEditingProduct({
+                                      id: p.id,
+                                      sku: p.sku,
+                                      name: p.name,
+                                      category: p.category,
+                                      unit_cost: String(p.unit_cost),
+                                      selling_price: String(p.selling_price),
+                                      reorder_point: String(p.reorder_point),
+                                      safety_stock: String(p.safety_stock),
+                                      supplier_id: p.supplier_id ? String(p.supplier_id) : "",
+                                      bin_location: p.warehouse_stocks[0]?.bin_location || "A-01",
+                                      warehouse_id: p.warehouse_stocks[0]
+                                        ? String(p.warehouse_stocks[0].warehouse_id)
+                                        : warehouses[0]
+                                        ? String(warehouses[0].id)
+                                        : "",
+                                    })
+                                  }
+                                  className="rounded-md p-1.5 text-slate-500 hover:bg-indigo-50 hover:text-indigo-700"
+                                  title="Edit Product"
+                                >
+                                  <Pencil className="h-3.5 w-3.5" />
+                                </button>
+                                <button
+                                  onClick={() => setLabelModal({ open: true, selectedIds: [p.id] })}
+                                  className="rounded-md p-1.5 text-slate-500 hover:bg-violet-50 hover:text-violet-700"
+                                  title="Print SKU / Bin Label"
+                                >
+                                  <Tag className="h-3.5 w-3.5" />
+                                </button>
+                                <button
+                                  onClick={() => handleArchiveToggleProduct(p)}
+                                  className="rounded-md p-1.5 text-slate-500 hover:bg-amber-50 hover:text-amber-700"
+                                  title={p.is_archived ? "Restore Product" : "Archive Product"}
+                                >
+                                  {p.is_archived ? (
+                                    <ArchiveRestore className="h-3.5 w-3.5 text-emerald-600" />
+                                  ) : (
+                                    <Archive className="h-3.5 w-3.5" />
+                                  )}
+                                </button>
+                              </div>
+                            </td>
                           </tr>
                         ))}
                       </tbody>
@@ -822,7 +1104,15 @@ export default function ErpApp() {
 
                   {/* Recent Movements */}
                   <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-                    <h3 className="mb-3 text-sm font-semibold text-slate-900">Recent Stock Movements Ledger</h3>
+                    <div className="mb-3 flex items-center justify-between">
+                      <h3 className="text-sm font-semibold text-slate-900">Recent Stock Movements Ledger</h3>
+                      <button
+                        onClick={() => handleExportCsv("/api/export/ledger", "enivac_ledger.csv", "Ledger CSV")}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
+                      >
+                        <Download className="h-3 w-3 text-emerald-600" /> Export Ledger CSV
+                      </button>
+                    </div>
                     <div className="overflow-x-auto">
                       <table className="w-full text-left text-xs">
                         <thead className="border-b border-slate-200 text-[11px] font-semibold uppercase text-slate-700">
@@ -921,9 +1211,17 @@ export default function ErpApp() {
 
                   {/* Smart Reorder Table */}
                   <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-                    <h3 className="mb-3 text-sm font-semibold text-slate-900">
-                      Smart Reorder & Stockout Predictor (All SKUs)
-                    </h3>
+                    <div className="mb-3 flex items-center justify-between">
+                      <h3 className="text-sm font-semibold text-slate-900">
+                        Smart Reorder & Stockout Predictor (All SKUs)
+                      </h3>
+                      <button
+                        onClick={() => handleExportCsv("/api/export/reorders", "enivac_reorders.csv", "Reorder Report CSV")}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
+                      >
+                        <Download className="h-3 w-3 text-emerald-600" /> Export Reorder CSV
+                      </button>
+                    </div>
                     <div className="overflow-x-auto">
                       <table className="w-full text-left text-xs">
                         <thead className="border-b border-slate-200 text-[11px] font-semibold uppercase text-slate-700">
@@ -1048,14 +1346,22 @@ export default function ErpApp() {
 
                   {/* ABC / XYZ Matrix */}
                   <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-                    <div className="mb-4">
-                      <h2 className="flex items-center gap-2 text-base font-semibold text-slate-900">
-                        <Layers className="h-4 w-4 text-cyan-600" />
-                        ABC / XYZ Inventory Classification
-                      </h2>
-                      <p className="text-xs text-slate-500">
-                        ABC = 90-day Pareto revenue tier (A: top 70%, B: next 20%, C: bottom 10%) • XYZ = demand predictability
-                      </p>
+                    <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <h2 className="flex items-center gap-2 text-base font-semibold text-slate-900">
+                          <Layers className="h-4 w-4 text-cyan-600" />
+                          ABC / XYZ Inventory Classification
+                        </h2>
+                        <p className="text-xs text-slate-500">
+                          ABC = 90-day Pareto revenue tier (A: top 70%, B: next 20%, C: bottom 10%) • XYZ = demand predictability
+                        </p>
+                      </div>
+                      <button
+                        onClick={() => handleExportCsv("/api/export/abc-xyz", "enivac_abc_xyz.csv", "ABC/XYZ Report CSV")}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
+                      >
+                        <Download className="h-3 w-3 text-emerald-600" /> Export ABC/XYZ CSV
+                      </button>
                     </div>
                     <div className="overflow-x-auto">
                       <table className="w-full text-left text-xs">
@@ -1109,8 +1415,19 @@ export default function ErpApp() {
               {activeTab === "operations" && (
                 <div className="space-y-6">
                   {/* Warehouses */}
-                  <div className="flex items-center justify-between">
-                    <h2 className="text-sm font-semibold text-slate-900">Warehouses</h2>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-3">
+                      <h2 className="text-sm font-semibold text-slate-900">Warehouses</h2>
+                      <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs font-medium text-slate-600">
+                        <input
+                          type="checkbox"
+                          checked={showArchived}
+                          onChange={(e) => setShowArchived(e.target.checked)}
+                          className="rounded border-slate-300 text-indigo-600"
+                        />
+                        Show Archived
+                      </label>
+                    </div>
                     <button
                       onClick={() => setShowAddWarehouse(true)}
                       className="flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-indigo-500"
@@ -1125,14 +1442,54 @@ export default function ErpApp() {
                   ) : (
                   <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
                     {warehouses.map((wh) => (
-                      <div key={wh.id} className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-                        <div className="flex items-center justify-between">
-                          <span className="rounded bg-indigo-50 px-2 py-0.5 font-mono text-[11px] font-semibold text-indigo-700">
-                            {wh.code}
-                          </span>
-                          <span className="text-xs text-slate-500">{wh.location}</span>
+                      <div
+                        key={wh.id}
+                        className={`rounded-2xl border border-slate-200 bg-white p-5 shadow-sm ${
+                          wh.is_archived ? "opacity-65" : ""
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5">
+                            <span className="rounded bg-indigo-50 px-2 py-0.5 font-mono text-[11px] font-semibold text-indigo-700">
+                              {wh.code}
+                            </span>
+                            {wh.is_archived && (
+                              <span className="rounded bg-slate-200 px-1.5 py-0.5 text-[9px] font-bold uppercase text-slate-600">
+                                Archived
+                              </span>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-1">
+                            <button
+                              onClick={() =>
+                                setEditingWarehouse({
+                                  id: wh.id,
+                                  name: wh.name,
+                                  code: wh.code,
+                                  location: wh.location,
+                                  capacity: String(wh.capacity),
+                                })
+                              }
+                              className="rounded p-1 text-slate-400 hover:bg-indigo-50 hover:text-indigo-700"
+                              title="Edit Warehouse"
+                            >
+                              <Pencil className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                              onClick={() => handleArchiveToggleWarehouse(wh)}
+                              className="rounded p-1 text-slate-400 hover:bg-amber-50 hover:text-amber-700"
+                              title={wh.is_archived ? "Restore Warehouse" : "Archive Warehouse"}
+                            >
+                              {wh.is_archived ? (
+                                <ArchiveRestore className="h-3.5 w-3.5 text-emerald-600" />
+                              ) : (
+                                <Archive className="h-3.5 w-3.5" />
+                              )}
+                            </button>
+                          </div>
                         </div>
                         <h3 className="mt-2 text-base font-semibold text-slate-900">{wh.name}</h3>
+                        <div className="text-[11px] text-slate-500">{wh.location}</div>
                         <div className="mt-3 flex items-baseline justify-between text-xs">
                           <span className="text-slate-500">
                             {wh.total_units.toLocaleString()} / {wh.capacity.toLocaleString()} units
@@ -1155,7 +1512,20 @@ export default function ErpApp() {
 
                   {/* Purchase Orders */}
                   <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-                    <h3 className="mb-4 text-sm font-semibold text-slate-900">Purchase Orders</h3>
+                    <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+                      <h3 className="text-sm font-semibold text-slate-900">Purchase Orders</h3>
+                      <button
+                        onClick={() => setShowManualPO(true)}
+                        className="flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-500"
+                      >
+                        <Plus className="h-3.5 w-3.5" /> New Manual PO
+                      </button>
+                    </div>
+                    {purchaseOrders.length === 0 ? (
+                      <div className="rounded-xl border border-dashed border-slate-300 p-6 text-center text-xs text-slate-500">
+                        No purchase orders yet. Create a Manual Multi-SKU PO or generate an AI Auto-PO from the Forecast tab.
+                      </div>
+                    ) : (
                     <div className="space-y-3">
                       {purchaseOrders.map((po) => (
                         <div
@@ -1164,7 +1534,7 @@ export default function ErpApp() {
                         >
                           <div className="flex flex-wrap items-center justify-between gap-3">
                             <div>
-                              <div className="flex items-center gap-2">
+                              <div className="flex flex-wrap items-center gap-2">
                                 <span className="font-mono text-sm font-bold text-slate-900">{po.po_number}</span>
                                 <span
                                   className={`rounded px-2 py-0.5 text-[10px] font-bold ${
@@ -1172,11 +1542,18 @@ export default function ErpApp() {
                                       ? "bg-emerald-50 text-emerald-700"
                                       : po.status === "ORDERED"
                                       ? "bg-cyan-50 text-cyan-700"
+                                      : po.status === "CANCELLED"
+                                      ? "bg-slate-200 text-slate-600"
                                       : "bg-amber-50 text-amber-700"
                                   }`}
                                 >
                                   {po.status}
                                 </span>
+                                {po.expected_date && (
+                                  <span className="text-[11px] text-slate-500">
+                                    ETA: <strong className="text-slate-700">{po.expected_date.slice(0, 10)}</strong>
+                                  </span>
+                                )}
                               </div>
                               <div className="mt-1 text-xs text-slate-500">
                                 {po.supplier_name} → {po.warehouse_name} • Total:{" "}
@@ -1185,7 +1562,27 @@ export default function ErpApp() {
                               {po.notes && <div className="mt-1 text-[11px] text-slate-500">{po.notes}</div>}
                             </div>
 
-                            <div className="flex items-center gap-2">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <button
+                                onClick={() => printPurchaseOrder(po)}
+                                className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
+                                title="Print or Save PO as PDF"
+                              >
+                                <Printer className="h-3.5 w-3.5" /> PDF
+                              </button>
+                              <button
+                                onClick={() =>
+                                  handleExportCsv(
+                                    `/api/export/purchase-order/${po.id}`,
+                                    `${po.po_number}.csv`,
+                                    `${po.po_number} CSV`
+                                  )
+                                }
+                                className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
+                                title="Export PO as CSV"
+                              >
+                                <FileDown className="h-3.5 w-3.5" /> CSV
+                              </button>
                               {po.status === "DRAFT" && (
                                 <button
                                   onClick={() => handlePOStatus(po.id, "ORDERED")}
@@ -1202,6 +1599,15 @@ export default function ErpApp() {
                                   Receive into Stock
                                 </button>
                               )}
+                              {(po.status === "DRAFT" || po.status === "CANCELLED") && (
+                                <button
+                                  onClick={() => handleDeletePO(po)}
+                                  className="rounded-lg border border-rose-200 bg-rose-50 p-1.5 text-rose-600 hover:bg-rose-100"
+                                  title="Delete PO"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                </button>
+                              )}
                             </div>
                           </div>
 
@@ -1216,27 +1622,84 @@ export default function ErpApp() {
                         </div>
                       ))}
                     </div>
+                    )}
                   </div>
 
                   {/* Suppliers */}
                   <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-                    <div className="mb-3 flex items-center justify-between">
+                    <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
                       <h3 className="text-sm font-semibold text-slate-900">Suppliers Directory</h3>
-                      <button
-                        onClick={() => setShowAddSupplier(true)}
-                        className="flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
-                      >
-                        <Plus className="h-3.5 w-3.5" /> Add Supplier
-                      </button>
+                      <div className="flex items-center gap-2">
+                        <button
+                          onClick={() =>
+                            setImportExportModal({ open: true, mode: "import", entity: "suppliers" })
+                          }
+                          className="flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                        >
+                          <Upload className="h-3.5 w-3.5 text-indigo-600" /> Import CSV/Excel
+                        </button>
+                        <button
+                          onClick={() => setShowAddSupplier(true)}
+                          className="flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                        >
+                          <Plus className="h-3.5 w-3.5" /> Add Supplier
+                        </button>
+                      </div>
                     </div>
                     {suppliers.length === 0 ? (
                       <div className="text-xs text-slate-500">No suppliers added yet.</div>
                     ) : (
                     <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
                       {suppliers.map((s) => (
-                        <div key={s.id} className="rounded-xl border border-slate-200 bg-slate-50 p-3.5 text-xs">
-                          <div className="font-semibold text-slate-900">{s.name}</div>
-                          <div className="mt-1 text-slate-500">{s.email}</div>
+                        <div
+                          key={s.id}
+                          className={`rounded-xl border border-slate-200 bg-slate-50 p-3.5 text-xs ${
+                            s.is_archived ? "opacity-65" : ""
+                          }`}
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div>
+                              <div className="flex items-center gap-1.5 font-semibold text-slate-900">
+                                {s.name}
+                                {s.is_archived && (
+                                  <span className="rounded bg-slate-200 px-1.5 py-0.5 text-[9px] font-bold uppercase text-slate-600">
+                                    Archived
+                                  </span>
+                                )}
+                              </div>
+                              <div className="mt-0.5 text-slate-500">{s.email || "No email"}</div>
+                              {s.phone && <div className="text-[11px] text-slate-500">{s.phone}</div>}
+                            </div>
+                            <div className="flex items-center gap-1">
+                              <button
+                                onClick={() =>
+                                  setEditingSupplier({
+                                    id: s.id,
+                                    name: s.name,
+                                    email: s.email || "",
+                                    phone: s.phone || "",
+                                    lead_time_days: String(s.lead_time_days),
+                                    reliability_score: String(s.reliability_score),
+                                  })
+                                }
+                                className="rounded p-1 text-slate-400 hover:bg-indigo-50 hover:text-indigo-700"
+                                title="Edit Supplier"
+                              >
+                                <Pencil className="h-3.5 w-3.5" />
+                              </button>
+                              <button
+                                onClick={() => handleArchiveToggleSupplier(s)}
+                                className="rounded p-1 text-slate-400 hover:bg-amber-50 hover:text-amber-700"
+                                title={s.is_archived ? "Restore Supplier" : "Archive Supplier"}
+                              >
+                                {s.is_archived ? (
+                                  <ArchiveRestore className="h-3.5 w-3.5 text-emerald-600" />
+                                ) : (
+                                  <Archive className="h-3.5 w-3.5" />
+                                )}
+                              </button>
+                            </div>
+                          </div>
                           <div className="mt-2 flex items-center justify-between text-[11px]">
                             <span className="text-slate-500">Lead Time: {s.lead_time_days} days</span>
                             <span className="font-medium text-emerald-600">
@@ -1614,6 +2077,294 @@ export default function ErpApp() {
             </div>
           </form>
         </Modal>
+      )}
+
+      {/* Modal: Edit Product */}
+      {editingProduct && (
+        <Modal title={`Edit Product — ${editingProduct.sku}`} onClose={() => setEditingProduct(null)}>
+          <form onSubmit={handleSaveEditProduct} className="space-y-3 text-xs">
+            <div className="grid grid-cols-2 gap-3">
+              <Field label="SKU">
+                <input
+                  required
+                  value={editingProduct.sku}
+                  onChange={(e) => setEditingProduct({ ...editingProduct, sku: e.target.value })}
+                  className="input-cls"
+                />
+              </Field>
+              <Field label="Category">
+                <input
+                  required
+                  value={editingProduct.category}
+                  onChange={(e) => setEditingProduct({ ...editingProduct, category: e.target.value })}
+                  className="input-cls"
+                />
+              </Field>
+            </div>
+            <Field label="Product Name">
+              <input
+                required
+                value={editingProduct.name}
+                onChange={(e) => setEditingProduct({ ...editingProduct, name: e.target.value })}
+                className="input-cls"
+              />
+            </Field>
+            <div className="grid grid-cols-2 gap-3">
+              <Field label="Unit Cost ($)">
+                <input
+                  type="number"
+                  step="0.01"
+                  required
+                  value={editingProduct.unit_cost}
+                  onChange={(e) => setEditingProduct({ ...editingProduct, unit_cost: e.target.value })}
+                  className="input-cls"
+                />
+              </Field>
+              <Field label="Selling Price ($)">
+                <input
+                  type="number"
+                  step="0.01"
+                  required
+                  value={editingProduct.selling_price}
+                  onChange={(e) => setEditingProduct({ ...editingProduct, selling_price: e.target.value })}
+                  className="input-cls"
+                />
+              </Field>
+            </div>
+            <div className="grid grid-cols-3 gap-3">
+              <Field label="Reorder Point">
+                <input
+                  type="number"
+                  required
+                  value={editingProduct.reorder_point}
+                  onChange={(e) => setEditingProduct({ ...editingProduct, reorder_point: e.target.value })}
+                  className="input-cls"
+                />
+              </Field>
+              <Field label="Safety Stock">
+                <input
+                  type="number"
+                  required
+                  value={editingProduct.safety_stock}
+                  onChange={(e) => setEditingProduct({ ...editingProduct, safety_stock: e.target.value })}
+                  className="input-cls"
+                />
+              </Field>
+              <Field label="Bin Location">
+                <input
+                  value={editingProduct.bin_location}
+                  onChange={(e) => setEditingProduct({ ...editingProduct, bin_location: e.target.value })}
+                  placeholder="A-01"
+                  className="input-cls"
+                />
+              </Field>
+            </div>
+            <Field label="Supplier">
+              <select
+                value={editingProduct.supplier_id}
+                onChange={(e) => setEditingProduct({ ...editingProduct, supplier_id: e.target.value })}
+                className="input-cls"
+              >
+                <option value="">Unassigned</option>
+                {suppliers.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.name}
+                  </option>
+                ))}
+              </select>
+            </Field>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setEditingProduct(null)}
+                className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-slate-700 hover:bg-slate-50"
+              >
+                Cancel
+              </button>
+              <button type="submit" className="rounded-lg bg-indigo-600 px-4 py-1.5 font-medium text-white">
+                Save Changes
+              </button>
+            </div>
+          </form>
+        </Modal>
+      )}
+
+      {/* Modal: Edit Warehouse */}
+      {editingWarehouse && (
+        <Modal title={`Edit Warehouse — ${editingWarehouse.code}`} onClose={() => setEditingWarehouse(null)}>
+          <form onSubmit={handleSaveEditWarehouse} className="space-y-3 text-xs">
+            <div className="grid grid-cols-2 gap-3">
+              <Field label="Warehouse Name">
+                <input
+                  required
+                  value={editingWarehouse.name}
+                  onChange={(e) => setEditingWarehouse({ ...editingWarehouse, name: e.target.value })}
+                  className="input-cls"
+                />
+              </Field>
+              <Field label="Code">
+                <input
+                  required
+                  value={editingWarehouse.code}
+                  onChange={(e) => setEditingWarehouse({ ...editingWarehouse, code: e.target.value })}
+                  className="input-cls"
+                />
+              </Field>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <Field label="Location">
+                <input
+                  required
+                  value={editingWarehouse.location}
+                  onChange={(e) => setEditingWarehouse({ ...editingWarehouse, location: e.target.value })}
+                  className="input-cls"
+                />
+              </Field>
+              <Field label="Capacity (units)">
+                <input
+                  type="number"
+                  min="1"
+                  required
+                  value={editingWarehouse.capacity}
+                  onChange={(e) => setEditingWarehouse({ ...editingWarehouse, capacity: e.target.value })}
+                  className="input-cls"
+                />
+              </Field>
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setEditingWarehouse(null)}
+                className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-slate-700 hover:bg-slate-50"
+              >
+                Cancel
+              </button>
+              <button type="submit" className="rounded-lg bg-indigo-600 px-4 py-1.5 font-medium text-white">
+                Save Changes
+              </button>
+            </div>
+          </form>
+        </Modal>
+      )}
+
+      {/* Modal: Edit Supplier */}
+      {editingSupplier && (
+        <Modal title={`Edit Supplier — ${editingSupplier.name}`} onClose={() => setEditingSupplier(null)}>
+          <form onSubmit={handleSaveEditSupplier} className="space-y-3 text-xs">
+            <Field label="Supplier Name">
+              <input
+                required
+                value={editingSupplier.name}
+                onChange={(e) => setEditingSupplier({ ...editingSupplier, name: e.target.value })}
+                className="input-cls"
+              />
+            </Field>
+            <div className="grid grid-cols-2 gap-3">
+              <Field label="Email">
+                <input
+                  type="email"
+                  value={editingSupplier.email}
+                  onChange={(e) => setEditingSupplier({ ...editingSupplier, email: e.target.value })}
+                  className="input-cls"
+                />
+              </Field>
+              <Field label="Phone">
+                <input
+                  value={editingSupplier.phone}
+                  onChange={(e) => setEditingSupplier({ ...editingSupplier, phone: e.target.value })}
+                  className="input-cls"
+                />
+              </Field>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <Field label="Lead Time (days)">
+                <input
+                  type="number"
+                  min="1"
+                  required
+                  value={editingSupplier.lead_time_days}
+                  onChange={(e) => setEditingSupplier({ ...editingSupplier, lead_time_days: e.target.value })}
+                  className="input-cls"
+                />
+              </Field>
+              <Field label="Reliability (0 - 1)">
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  max="1"
+                  required
+                  value={editingSupplier.reliability_score}
+                  onChange={(e) => setEditingSupplier({ ...editingSupplier, reliability_score: e.target.value })}
+                  className="input-cls"
+                />
+              </Field>
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setEditingSupplier(null)}
+                className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-slate-700 hover:bg-slate-50"
+              >
+                Cancel
+              </button>
+              <button type="submit" className="rounded-lg bg-indigo-600 px-4 py-1.5 font-medium text-white">
+                Save Changes
+              </button>
+            </div>
+          </form>
+        </Modal>
+      )}
+
+      {/* Modal: Manual Multi-SKU Purchase Order Builder */}
+      {showManualPO && (
+        <ManualPOModal
+          products={products}
+          suppliers={suppliers}
+          warehouses={warehouses}
+          onClose={() => setShowManualPO(false)}
+          onCreated={async (po) => {
+            setShowManualPO(false);
+            showToast(`Created ${po.po_number} (${po.items.length} SKUs • $${po.total_cost.toLocaleString()})`);
+            await loadAll();
+          }}
+        />
+      )}
+
+      {/* Modal: CSV / Excel Bulk Import & Report Exports */}
+      {importExportModal.open && (
+        <BulkImportExportModal
+          initialMode={importExportModal.mode}
+          initialEntity={importExportModal.entity}
+          onClose={() => setImportExportModal((s) => ({ ...s, open: false }))}
+          onImported={async (msg) => {
+            setImportExportModal((s) => ({ ...s, open: false }));
+            showToast(msg);
+            await loadAll();
+          }}
+        />
+      )}
+
+      {/* Modal: USB & Webcam Barcode / QR Scanner */}
+      {showScanner && (
+        <ScannerModal
+          products={products}
+          warehouses={warehouses}
+          onClose={() => setShowScanner(false)}
+          onMovementLogged={async (msg) => {
+            showToast(msg);
+            await loadAll();
+          }}
+        />
+      )}
+
+      {/* Modal: Printable SKU & Bin Labels */}
+      {labelModal.open && (
+        <LabelPrintModal
+          products={products}
+          initialSelectedIds={labelModal.selectedIds}
+          onClose={() => setLabelModal({ open: false })}
+        />
       )}
     </div>
   );

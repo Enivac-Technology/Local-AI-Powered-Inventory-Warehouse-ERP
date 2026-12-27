@@ -1,5 +1,6 @@
 from datetime import datetime, timezone
 from sqlalchemy import (
+    Boolean,
     Column,
     Integer,
     String,
@@ -25,6 +26,7 @@ class Warehouse(Base):
     code = Column(String(32), unique=True, nullable=False, index=True)
     location = Column(String(200), nullable=False)
     capacity = Column(Integer, default=10000)
+    is_archived = Column(Boolean, default=False, nullable=False)
     created_at = Column(DateTime, default=utcnow)
 
     inventory_levels = relationship("InventoryLevel", back_populates="warehouse", cascade="all, delete-orphan")
@@ -40,6 +42,7 @@ class Supplier(Base):
     phone = Column(String(50), nullable=True)
     lead_time_days = Column(Integer, default=7, nullable=False)
     reliability_score = Column(Float, default=0.95, nullable=False)
+    is_archived = Column(Boolean, default=False, nullable=False)
     created_at = Column(DateTime, default=utcnow)
 
     products = relationship("Product", back_populates="supplier")
@@ -59,6 +62,7 @@ class Product(Base):
     reorder_point = Column(Integer, default=25, nullable=False)
     safety_stock = Column(Integer, default=10, nullable=False)
     supplier_id = Column(Integer, ForeignKey("suppliers.id"), nullable=True)
+    is_archived = Column(Boolean, default=False, nullable=False)
     created_at = Column(DateTime, default=utcnow)
 
     supplier = relationship("Supplier", back_populates="products")

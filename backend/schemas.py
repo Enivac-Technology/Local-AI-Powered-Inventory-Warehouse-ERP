@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import List, Optional
+from typing import Any, Dict, List, Optional
 from pydantic import BaseModel, Field
 
 
@@ -11,8 +11,17 @@ class WarehouseCreate(BaseModel):
     capacity: int = 10000
 
 
+class WarehouseUpdate(BaseModel):
+    name: Optional[str] = None
+    code: Optional[str] = None
+    location: Optional[str] = None
+    capacity: Optional[int] = Field(default=None, ge=1)
+    is_archived: Optional[bool] = None
+
+
 class WarehouseOut(WarehouseCreate):
     id: int
+    is_archived: bool = False
     total_units: int = 0
     total_value: float = 0.0
     utilization_pct: float = 0.0
@@ -30,8 +39,18 @@ class SupplierCreate(BaseModel):
     reliability_score: float = Field(default=0.95, ge=0.0, le=1.0)
 
 
+class SupplierUpdate(BaseModel):
+    name: Optional[str] = None
+    email: Optional[str] = None
+    phone: Optional[str] = None
+    lead_time_days: Optional[int] = Field(default=None, ge=1)
+    reliability_score: Optional[float] = Field(default=None, ge=0.0, le=1.0)
+    is_archived: Optional[bool] = None
+
+
 class SupplierOut(SupplierCreate):
     id: int
+    is_archived: bool = False
 
     class Config:
         from_attributes = True
@@ -53,6 +72,7 @@ class ProductCreate(BaseModel):
 
 
 class ProductUpdate(BaseModel):
+    sku: Optional[str] = None
     name: Optional[str] = None
     category: Optional[str] = None
     description: Optional[str] = None
@@ -61,6 +81,9 @@ class ProductUpdate(BaseModel):
     reorder_point: Optional[int] = Field(default=None, ge=0)
     safety_stock: Optional[int] = Field(default=None, ge=0)
     supplier_id: Optional[int] = None
+    is_archived: Optional[bool] = None
+    bin_location: Optional[str] = None
+    warehouse_id: Optional[int] = None
 
 
 class WarehouseStockOut(BaseModel):
@@ -88,6 +111,7 @@ class ProductOut(BaseModel):
     total_stock: int = 0
     inventory_value: float = 0.0
     status: str = "HEALTHY"
+    is_archived: bool = False
     warehouse_stocks: List[WarehouseStockOut] = []
 
 
@@ -128,6 +152,7 @@ class PurchaseOrderItemCreate(BaseModel):
 class PurchaseOrderCreate(BaseModel):
     supplier_id: int
     warehouse_id: int
+    expected_date: Optional[datetime] = None
     notes: str = ""
     items: List[PurchaseOrderItemCreate]
 
@@ -165,3 +190,30 @@ class PurchaseOrderStatusUpdate(BaseModel):
 # --- Offline AI Query ---
 class QueryRequest(BaseModel):
     query: str
+
+
+# --- Bulk Import / Export ---
+class BulkImportRequest(BaseModel):
+    filename: str
+    content_base64: str
+    dry_run: bool = False
+    update_existing: bool = True
+
+
+class ImportRowError(BaseModel):
+    row: int
+    field: str
+    message: str
+
+
+class BulkImportResult(BaseModel):
+    entity: str
+    dry_run: bool
+    total_rows: int
+    valid_rows: int
+    created: int
+    updated: int
+    skipped: int
+    errors: List[ImportRowError] = []
+    preview: List[Dict[str, Any]] = []
+    columns: List[str] = []

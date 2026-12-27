@@ -1,5 +1,48 @@
+import base64
+import io
+import os
+import zipfile
+from datetime import datetime
+
+# Use an isolated SQLite DB for tests so we never touch Neon/production DB
+os.environ["DATABASE_URL"] = "sqlite:///./test_erp.db"
+
 from database import Base, engine, SessionLocal
-from models import Warehouse, Supplier, Product
+from main import (
+    _ensure_schema_columns,
+    create_warehouse,
+    update_warehouse,
+    list_warehouses,
+    delete_warehouse,
+    create_supplier,
+    update_supplier,
+    list_suppliers,
+    create_product,
+    update_product,
+    list_products,
+    delete_product,
+    lookup_product_by_code,
+    create_purchase_order,
+    delete_purchase_order,
+    bulk_import,
+    download_import_template,
+    export_inventory_csv,
+    export_ledger_csv,
+    export_reorders_csv,
+    export_abc_xyz_csv,
+    export_purchase_order_csv,
+)
+from schemas import (
+    WarehouseCreate,
+    WarehouseUpdate,
+    SupplierCreate,
+    SupplierUpdate,
+    ProductCreate,
+    ProductUpdate,
+    PurchaseOrderCreate,
+    PurchaseOrderItemCreate,
+    BulkImportRequest,
+)
 from ml_engine import (
     aggregate_demand_forecast,
     compute_reorder_recommendations,
@@ -9,8 +52,41 @@ from ml_engine import (
 )
 
 
-def test_empty_database_and_ml_engine():
+def _reset_db():
+    Base.metadata.drop_all(bind=engine)
     Base.metadata.create_all(bind=engine)
+    _ensure_schema_columns()
+
+
+def _make_minimal_xlsx(rows):
+    """Build a valid minimal .xlsx in memory for testing the stdlib XLSX parser."""
+    sheet_rows = []
+    for r_idx, row in enumerate(rows, start=1):
+        cells = []
+        for c_idx, val in enumerate(row):
+            col_letter = chr(ord("A") + c_idx)
+            ref = f"{col_letter}{r_idx}"
+            if isinstance(val, (int, float)):
+                cells.append(f'<c r="{ref}"><v>{val}</v></c>')
+            else:
+                escaped = str(val).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+                cells.append(f'<c r="{ref}" t="inlineStr"><is><t>{escaped}</t></is></c>')
+        sheet_rows.append(f'<row r="{r_idx}">{"".join(cells)}</row>')
+
+    sheet_xml = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+        f"<sheetData>{''.join(sheet_rows)}</sheetData>"
+        "</worksheet>"
+    )
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("xl/worksheets/sheet1.xml", sheet_xml)
+    return base64.b64encode(buf.getvalue()).decode("ascii")
+
+
+def test_empty_database_and_ml_engine():
+    _reset_db()
     db = SessionLocal()
     try:
         fc = aggregate_demand_forecast(db, horizon_days=14)
@@ -28,5 +104,159 @@ def test_empty_database_and_ml_engine():
 
         q = answer_offline_query(db, "which products will run out soon?")
         assert "summary" in q
+    finally:
+        db.close()
+
+
+def test_edit_archive_manual_po_import_export_and_scanner():
+    _reset_db()
+    db = SessionLocal()
+    try:
+        # 1. Create Warehouse, Supplier, Product
+        wh = create_warehouse(
+            WarehouseCreate(name="Main Hub", code="WH-01", location="Austin, TX", capacity=5000),
+            db=db,
+        )
+        sup = create_supplier(
+            SupplierCreate(
+                name="Acme Supply",
+                email="orders@acme.test",
+                phone="555-0100",
+                lead_time_days=5,
+                reliability_score=0.96,
+            ),
+            db=db,
+        )
+        prod = create_product(
+            ProductCreate(
+                sku="EL-100",
+                name="USB Scanner",
+                category="Hardware",
+                unit_cost=25.0,
+                selling_price=59.99,
+                reorder_point=20,
+                safety_stock=8,
+                supplier_id=sup.id,
+                initial_stock=40,
+                initial_warehouse_id=wh.id,
+            ),
+            db=db,
+        )
+
+        # 2. Inline Edit + Bin update + Archive + Restore
+        upd_prod = update_product(
+            prod.id,
+            ProductUpdate(name="Pro USB Scanner", unit_cost=27.5, bin_location="B-14", warehouse_id=wh.id),
+            db=db,
+        )
+        assert upd_prod.name == "Pro USB Scanner"
+        assert upd_prod.warehouse_stocks[0].bin_location == "B-14"
+
+        upd_wh = update_warehouse(wh.id, WarehouseUpdate(capacity=7500), db=db)
+        assert upd_wh.capacity == 7500
+
+        upd_sup = update_supplier(sup.id, SupplierUpdate(lead_time_days=4), db=db)
+        assert upd_sup.lead_time_days == 4
+
+        # Archive & verify hidden by default, visible with include_archived=True
+        delete_product(prod.id, hard=False, db=db)
+        assert len(list_products(search=None, category=None, include_archived=False, db=db)) == 0
+        assert len(list_products(search=None, category=None, include_archived=True, db=db)) == 1
+        update_product(prod.id, ProductUpdate(is_archived=False), db=db)
+        assert len(list_products(search=None, category=None, include_archived=False, db=db)) == 1
+
+        delete_warehouse(wh.id, hard=False, db=db)
+        assert len(list_warehouses(include_archived=False, db=db)) == 0
+        update_warehouse(wh.id, WarehouseUpdate(is_archived=False), db=db)
+        assert len(list_warehouses(include_archived=False, db=db)) == 1
+
+        # 3. Barcode / QR Lookup (plain SKU and SKU|BIN payload)
+        lk1 = lookup_product_by_code("el-100", db=db)
+        assert lk1.id == prod.id
+        lk2 = lookup_product_by_code("EL-100|WH-01|B-14", db=db)
+        assert lk2.sku == "EL-100"
+
+        # 4. Bulk Import CSV (Suppliers) & XLSX (Products dry-run + commit) & Stock Counts
+        csv_sup = "name,email,phone,lead_time_days,reliability_score\nApex Parts,sales@apex.test,555-0199,6,0.98\n"
+        res_sup = bulk_import(
+            "suppliers",
+            BulkImportRequest(
+                filename="sups.csv",
+                content_base64=base64.b64encode(csv_sup.encode()).decode(),
+                dry_run=False,
+            ),
+            db=db,
+        )
+        assert res_sup.created == 1
+        assert len(list_suppliers(include_archived=False, db=db)) == 2
+
+        xlsx_b64 = _make_minimal_xlsx([
+            ["sku", "name", "category", "unit_cost", "selling_price", "initial_stock", "warehouse_code", "bin_location"],
+            ["EL-200", "Thermal Label Printer", "Hardware", 85.0, 149.0, 15, "WH-01", "C-02"],
+            ["BAD-ROW", "", "Hardware", -5, 10, 0, "NO-WH", "C-03"],
+        ])
+        dry = bulk_import(
+            "products",
+            BulkImportRequest(filename="catalog.xlsx", content_base64=xlsx_b64, dry_run=True),
+            db=db,
+        )
+        assert dry.valid_rows == 1
+        assert dry.skipped == 1
+        assert len(dry.errors) >= 2
+
+        commit_prod = bulk_import(
+            "products",
+            BulkImportRequest(filename="catalog.xlsx", content_base64=xlsx_b64, dry_run=False),
+            db=db,
+        )
+        assert commit_prod.created == 1
+        prod2 = lookup_product_by_code("EL-200", db=db)
+        assert prod2.total_stock == 15
+
+        csv_cnt = "sku,warehouse_code,counted_qty,bin_location,notes\nEL-200,WH-01,20,C-02,Cycle count\n"
+        cnt_res = bulk_import(
+            "stock-counts",
+            BulkImportRequest(
+                filename="counts.csv",
+                content_base64=base64.b64encode(csv_cnt.encode()).decode(),
+                dry_run=False,
+            ),
+            db=db,
+        )
+        assert cnt_res.updated == 1
+        assert lookup_product_by_code("EL-200", db=db).total_stock == 20
+
+        # 5. Manual Multi-SKU PO Builder with custom expected_date + CSV Export + Delete
+        po = create_purchase_order(
+            PurchaseOrderCreate(
+                supplier_id=sup.id,
+                warehouse_id=wh.id,
+                expected_date=datetime(2027, 1, 15),
+                notes="Q1 manual restock",
+                items=[
+                    PurchaseOrderItemCreate(product_id=prod.id, quantity=10, unit_cost=26.0),
+                    PurchaseOrderItemCreate(product_id=prod2.id, quantity=5, unit_cost=80.0),
+                ],
+            ),
+            db=db,
+        )
+        assert len(po.items) == 2
+        assert po.total_cost == 660.0
+        assert po.expected_date and po.expected_date.strftime("%Y-%m-%d") == "2027-01-15"
+
+        po_csv = export_purchase_order_csv(po.id, db=db)
+        po_text = po_csv.body.decode("utf-8")
+        assert "EL-100" in po_text and "EL-200" in po_text
+
+        del_res = delete_purchase_order(po.id, db=db)
+        assert del_res["deleted"] is True
+
+        # 6. One-Click Report Exports & Templates
+        assert b"EL-100" in export_inventory_csv(include_archived=False, db=db).body
+        assert b"COUNT-" in export_ledger_csv(limit=100, db=db).body
+        assert b"EL-100" in export_reorders_csv(db=db).body
+        assert b"EL-100" in export_abc_xyz_csv(db=db).body
+        for ent in ("products", "stock-counts", "suppliers"):
+            assert len(download_import_template(ent).body) > 10
     finally:
         db.close()

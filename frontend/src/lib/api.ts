@@ -172,6 +172,7 @@ export interface Product {
   total_stock: number;
   inventory_value: number;
   status: "CRITICAL" | "WARNING" | "HEALTHY";
+  is_archived?: boolean;
   warehouse_stocks: WarehouseStock[];
 }
 
@@ -181,6 +182,7 @@ export interface Warehouse {
   code: string;
   location: string;
   capacity: number;
+  is_archived?: boolean;
   total_units: number;
   total_value: number;
   utilization_pct: number;
@@ -193,6 +195,7 @@ export interface Supplier {
   phone: string | null;
   lead_time_days: number;
   reliability_score: number;
+  is_archived?: boolean;
 }
 
 export interface StockMovement {
@@ -251,31 +254,120 @@ export interface OfflineQueryResponse {
   items: Record<string, unknown>[];
 }
 
+export interface ImportRowError {
+  row: number;
+  field: string;
+  message: string;
+}
+
+export interface BulkImportResult {
+  entity: string;
+  dry_run: boolean;
+  total_rows: number;
+  valid_rows: number;
+  created: number;
+  updated: number;
+  skipped: number;
+  errors: ImportRowError[];
+  preview: Record<string, unknown>[];
+  columns: string[];
+}
+
+export function getExportUrl(path: string): string {
+  return `${API_BASE}${path}`;
+}
+
+export async function downloadFile(path: string, fallbackFilename: string): Promise<void> {
+  const res = await fetch(`${API_BASE}${path}`, { cache: "no-store" });
+  if (!res.ok) {
+    throw new Error(`Export failed (${res.status})`);
+  }
+  const blob = await res.blob();
+  const disp = res.headers.get("content-disposition") || "";
+  const match = disp.match(/filename="?([^"]+)"?/i);
+  const filename = match ? match[1] : fallbackFilename;
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
+
 export const api = {
   getOverview: () => request<DashboardOverview>("/api/dashboard/overview"),
-  getProducts: (search?: string, category?: string) => {
+  getProducts: (search?: string, category?: string, includeArchived = false) => {
     const params = new URLSearchParams();
     if (search) params.set("search", search);
     if (category && category !== "ALL") params.set("category", category);
+    if (includeArchived) params.set("include_archived", "true");
     const qs = params.toString();
     return request<Product[]>(`/api/products${qs ? `?${qs}` : ""}`);
   },
+  lookupProductByCode: (code: string) =>
+    request<Product>(`/api/products/lookup/${encodeURIComponent(code)}`),
   createProduct: (payload: Record<string, unknown>) =>
     request<Product>("/api/products", { method: "POST", body: JSON.stringify(payload) }),
-  getWarehouses: () => request<Warehouse[]>("/api/warehouses"),
+  updateProduct: (productId: number, payload: Record<string, unknown>) =>
+    request<Product>(`/api/products/${productId}`, { method: "PATCH", body: JSON.stringify(payload) }),
+  deleteProduct: (productId: number, hard = false) =>
+    request<{ archived?: boolean; deleted?: boolean; id: number }>(
+      `/api/products/${productId}${hard ? "?hard=true" : ""}`,
+      { method: "DELETE" }
+    ),
+  getWarehouses: (includeArchived = false) =>
+    request<Warehouse[]>(`/api/warehouses${includeArchived ? "?include_archived=true" : ""}`),
   createWarehouse: (payload: Record<string, unknown>) =>
     request<Warehouse>("/api/warehouses", { method: "POST", body: JSON.stringify(payload) }),
-  getSuppliers: () => request<Supplier[]>("/api/suppliers"),
+  updateWarehouse: (warehouseId: number, payload: Record<string, unknown>) =>
+    request<Warehouse>(`/api/warehouses/${warehouseId}`, { method: "PATCH", body: JSON.stringify(payload) }),
+  deleteWarehouse: (warehouseId: number, hard = false) =>
+    request<{ archived?: boolean; deleted?: boolean; id: number }>(
+      `/api/warehouses/${warehouseId}${hard ? "?hard=true" : ""}`,
+      { method: "DELETE" }
+    ),
+  getSuppliers: (includeArchived = false) =>
+    request<Supplier[]>(`/api/suppliers${includeArchived ? "?include_archived=true" : ""}`),
   createSupplier: (payload: Record<string, unknown>) =>
     request<Supplier>("/api/suppliers", { method: "POST", body: JSON.stringify(payload) }),
+  updateSupplier: (supplierId: number, payload: Record<string, unknown>) =>
+    request<Supplier>(`/api/suppliers/${supplierId}`, { method: "PATCH", body: JSON.stringify(payload) }),
+  deleteSupplier: (supplierId: number, hard = false) =>
+    request<{ archived?: boolean; deleted?: boolean; id: number }>(
+      `/api/suppliers/${supplierId}${hard ? "?hard=true" : ""}`,
+      { method: "DELETE" }
+    ),
   getMovements: (limit = 60) => request<StockMovement[]>(`/api/movements?limit=${limit}`),
   createMovement: (payload: Record<string, unknown>) =>
     request<StockMovement>("/api/movements", { method: "POST", body: JSON.stringify(payload) }),
   getPurchaseOrders: () => request<PurchaseOrder[]>("/api/purchase-orders"),
+  createPurchaseOrder: (payload: {
+    supplier_id: number;
+    warehouse_id: number;
+    expected_date?: string | null;
+    notes?: string;
+    items: { product_id: number; quantity: number; unit_cost?: number }[];
+  }) =>
+    request<PurchaseOrder>("/api/purchase-orders", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
   updatePOStatus: (poId: number, status: string) =>
     request<PurchaseOrder>(`/api/purchase-orders/${poId}/status`, {
       method: "PATCH",
       body: JSON.stringify({ status }),
+    }),
+  deletePurchaseOrder: (poId: number) =>
+    request<{ deleted: boolean; id: number }>(`/api/purchase-orders/${poId}`, { method: "DELETE" }),
+  bulkImport: (
+    entity: "products" | "stock-counts" | "suppliers",
+    payload: { filename: string; content_base64: string; dry_run: boolean; update_existing?: boolean }
+  ) =>
+    request<BulkImportResult>(`/api/import/${entity}`, {
+      method: "POST",
+      body: JSON.stringify(payload),
     }),
   getProductForecast: (productId: number, horizonDays = 30) =>
     request<ForecastResponse>(`/api/ai/forecast/${productId}?horizon_days=${horizonDays}`),
