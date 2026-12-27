@@ -1966,12 +1966,15 @@ def create_user(
     db: Session = Depends(get_db),
     current_user: Optional[User] = Depends(require_roles("ADMIN")),
 ):
+    ensure_default_users(db)
     uname = payload.username.strip().lower()
+    if not uname:
+        raise HTTPException(status_code=400, detail="Username is required")
     role = payload.role.strip().upper()
     if role not in ROLES:
         raise HTTPException(status_code=400, detail=f"Invalid role. Must be one of: {', '.join(ROLES)}")
     if db.query(User).filter(User.username == uname).first():
-        raise HTTPException(status_code=400, detail="Username already exists")
+        raise HTTPException(status_code=400, detail=f"Username '{uname}' already exists")
     u = User(
         username=uname,
         full_name=payload.full_name.strip(),

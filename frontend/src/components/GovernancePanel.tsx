@@ -34,6 +34,8 @@ export function GovernancePanel({ currentUser, onNotify }: Props) {
   const [dispatching, setDispatching] = useState(false);
 
   const [showAddUser, setShowAddUser] = useState(false);
+  const [userFormError, setUserFormError] = useState<string | null>(null);
+  const [creatingUser, setCreatingUser] = useState(false);
   const [newUser, setNewUser] = useState<{
     username: string;
     full_name: string;
@@ -69,6 +71,8 @@ export function GovernancePanel({ currentUser, onNotify }: Props) {
 
   const handleCreateUser = async (e: React.FormEvent) => {
     e.preventDefault();
+    setUserFormError(null);
+    setCreatingUser(true);
     try {
       await api.createUser({
         username: newUser.username.trim(),
@@ -79,10 +83,14 @@ export function GovernancePanel({ currentUser, onNotify }: Props) {
       });
       setShowAddUser(false);
       setNewUser({ username: "", full_name: "", email: "", role: "WAREHOUSE_MANAGER", password: "" });
-      onNotify("User created");
+      onNotify("User created successfully");
       await loadAll();
     } catch (err) {
-      onNotify(err instanceof Error ? err.message : "Failed to create user");
+      const msg = err instanceof Error ? err.message : "Failed to create user";
+      setUserFormError(msg);
+      onNotify(msg);
+    } finally {
+      setCreatingUser(false);
     }
   };
 
@@ -267,7 +275,10 @@ export function GovernancePanel({ currentUser, onNotify }: Props) {
               </p>
             </div>
             <button
-              onClick={() => setShowAddUser(true)}
+              onClick={() => {
+                setUserFormError(null);
+                setShowAddUser(true);
+              }}
               className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-500"
             >
               <Plus className="h-3.5 w-3.5" /> Add User
@@ -430,6 +441,11 @@ export function GovernancePanel({ currentUser, onNotify }: Props) {
               </button>
             </div>
             <form onSubmit={handleCreateUser} className="space-y-3 text-xs">
+              {userFormError && (
+                <div className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-rose-700">
+                  {userFormError}
+                </div>
+              )}
               <div className="grid grid-cols-2 gap-3">
                 <label className="block">
                   <span className="mb-1 block font-semibold text-slate-800">Username</span>
@@ -495,8 +511,12 @@ export function GovernancePanel({ currentUser, onNotify }: Props) {
                 >
                   Cancel
                 </button>
-                <button type="submit" className="rounded-lg bg-indigo-600 px-4 py-1.5 font-semibold text-white">
-                  Create User
+                <button
+                  type="submit"
+                  disabled={creatingUser}
+                  className="rounded-lg bg-indigo-600 px-4 py-1.5 font-semibold text-white hover:bg-indigo-500 disabled:opacity-50"
+                >
+                  {creatingUser ? "Creating..." : "Create User"}
                 </button>
               </div>
             </form>

@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useEffect, useState, useCallback } from "react";
+import { useRouter } from "next/navigation";
 import {
   LayoutDashboard,
   Package,
@@ -40,6 +41,7 @@ import {
   ShieldCheck,
   UserCircle,
   Check,
+  LogOut,
 } from "lucide-react";
 import {
   api,
@@ -68,15 +70,16 @@ import { SmarterAIStudio } from "@/components/SmarterAIStudio";
 import { SalesOrdersPanel } from "@/components/SalesOrdersPanel";
 import { BatchesAuditPanel } from "@/components/BatchesAuditPanel";
 import { GovernancePanel } from "@/components/GovernancePanel";
-import { LoginModal } from "@/components/LoginModal";
 import { printPurchaseOrder } from "@/lib/barcode";
-import { subscribeFirebaseAuth } from "@/lib/firebase";
+import { subscribeFirebaseAuth, firebaseSignOut } from "@/lib/firebase";
 import { getStoredToken, setStoredToken } from "@/lib/api";
 
 type TabId = "overview" | "inventory" | "sales" | "audit" | "forecast" | "intelligence" | "strategy" | "operations" | "governance";
 
 export default function ErpApp() {
+  const router = useRouter();
   const [mounted, setMounted] = useState(false);
+  const [authChecked, setAuthChecked] = useState(false);
   const [activeTab, setActiveTab] = useState<TabId>("overview");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -94,7 +97,6 @@ export default function ErpApp() {
 
   // Auth & Alert Center
   const [currentUser, setCurrentUser] = useState<UserProfile | null>(null);
-  const [showLoginModal, setShowLoginModal] = useState(false);
   const [alertsData, setAlertsData] = useState<AlertsResponse | null>(null);
   const [showAlertDrawer, setShowAlertDrawer] = useState(false);
 
@@ -254,8 +256,44 @@ export default function ErpApp() {
 
   useEffect(() => {
     setMounted(true);
-    loadAll();
-  }, [loadAll]);
+    let cancelled = false;
+
+    const checkSession = async () => {
+      const token = getStoredToken();
+      if (!token) {
+        if (!cancelled) {
+          setAuthChecked(true);
+          router.replace("/login");
+        }
+        return;
+      }
+      try {
+        const me = await api.getMe();
+        if (!cancelled) {
+          if (!me) {
+            setStoredToken(null);
+            setAuthChecked(true);
+            router.replace("/login");
+          } else {
+            setCurrentUser(me);
+            setAuthChecked(true);
+            loadAll();
+          }
+        }
+      } catch {
+        if (!cancelled) {
+          setStoredToken(null);
+          setAuthChecked(true);
+          router.replace("/login");
+        }
+      }
+    };
+
+    checkSession();
+    return () => {
+      cancelled = true;
+    };
+  }, [loadAll, router]);
 
   // Keep Firebase Auth session synced with backend RBAC token across reloads
   useEffect(() => {
@@ -266,12 +304,21 @@ export default function ErpApp() {
           const res = await api.loginWithFirebase(idToken);
           setStoredToken(res.access_token);
           setCurrentUser(res.user);
+          setAuthChecked(true);
+          loadAll();
         } catch {
           // handled gracefully if backend Firebase key isn't set yet
         }
       }
     });
-  }, []);
+  }, [loadAll]);
+
+  const handleLogout = async () => {
+    await firebaseSignOut().catch(() => {});
+    setStoredToken(null);
+    setCurrentUser(null);
+    router.replace("/login");
+  };
 
   useEffect(() => {
     if (!selectedProductId) return;
@@ -565,10 +612,10 @@ export default function ErpApp() {
     { id: "governance", label: "Governance & Audit", icon: <ShieldCheck className="h-4 w-4" /> },
   ];
 
-  if (!mounted) {
+  if (!mounted || !authChecked || !currentUser) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-white text-sm text-slate-500">
-        Loading Enivac ERP...
+      <div className="flex min-h-screen items-center justify-center bg-slate-50 text-sm font-medium text-slate-600">
+        Verifying session...
       </div>
     );
   }
@@ -778,15 +825,21 @@ export default function ErpApp() {
                 )}
               </div>
 
-              {/* RBAC User Pill / Sign In */}
-              <button
-                onClick={() => setShowLoginModal(true)}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-800 transition hover:bg-slate-50"
-                title="Sign In or Switch RBAC Role"
-              >
+              {/* Signed-in User Badge + Logout */}
+              <div className="inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs">
                 <UserCircle className="h-3.5 w-3.5 text-indigo-600" />
-                {currentUser ? `${currentUser.username} (${currentUser.role.split("_")[0]})` : "Sign In"}
-              </button>
+                <span className="font-semibold text-slate-900">{currentUser.username}</span>
+                <span className="rounded bg-indigo-100 px-1.5 py-0.5 text-[10px] font-bold text-indigo-800">
+                  {currentUser.role.replace("_", " ")}
+                </span>
+                <button
+                  onClick={handleLogout}
+                  className="ml-1 inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-semibold text-rose-700 hover:bg-rose-50"
+                  title="Sign out to login page"
+                >
+                  <LogOut className="h-3 w-3" /> Logout
+                </button>
+              </div>
 
               <button
                 onClick={loadAll}
@@ -2598,19 +2651,6 @@ export default function ErpApp() {
           products={products}
           initialSelectedIds={labelModal.selectedIds}
           onClose={() => setLabelModal({ open: false })}
-        />
-      )}
-
-      {/* Modal: RBAC Sign In / Role Switcher */}
-      {showLoginModal && (
-        <LoginModal
-          currentUser={currentUser}
-          onClose={() => setShowLoginModal(false)}
-          onAuthenticated={async (u) => {
-            setCurrentUser(u);
-            showToast(u ? `Signed in as ${u.username} (${u.role})` : "Signed out");
-            await loadAll();
-          }}
         />
       )}
     </div>
