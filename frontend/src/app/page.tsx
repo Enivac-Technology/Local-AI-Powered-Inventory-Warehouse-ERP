@@ -1,7 +1,6 @@
 "use client";
 
 import React, { useEffect, useState, useCallback } from "react";
-import { useRouter } from "next/navigation";
 import {
   LayoutDashboard,
   Package,
@@ -70,6 +69,7 @@ import { SmarterAIStudio } from "@/components/SmarterAIStudio";
 import { SalesOrdersPanel } from "@/components/SalesOrdersPanel";
 import { BatchesAuditPanel } from "@/components/BatchesAuditPanel";
 import { GovernancePanel } from "@/components/GovernancePanel";
+import { LoginView } from "@/components/LoginView";
 import { printPurchaseOrder } from "@/lib/barcode";
 import { subscribeFirebaseAuth, firebaseSignOut } from "@/lib/firebase";
 import { getStoredToken, setStoredToken } from "@/lib/api";
@@ -77,7 +77,6 @@ import { getStoredToken, setStoredToken } from "@/lib/api";
 type TabId = "overview" | "inventory" | "sales" | "audit" | "forecast" | "intelligence" | "strategy" | "operations" | "governance";
 
 export default function ErpApp() {
-  const router = useRouter();
   const [mounted, setMounted] = useState(false);
   const [authChecked, setAuthChecked] = useState(false);
   const [activeTab, setActiveTab] = useState<TabId>("overview");
@@ -263,7 +262,6 @@ export default function ErpApp() {
       if (!token) {
         if (!cancelled) {
           setAuthChecked(true);
-          router.replace("/login");
         }
         return;
       }
@@ -273,7 +271,6 @@ export default function ErpApp() {
           if (!me) {
             setStoredToken(null);
             setAuthChecked(true);
-            router.replace("/login");
           } else {
             setCurrentUser(me);
             setAuthChecked(true);
@@ -284,7 +281,6 @@ export default function ErpApp() {
         if (!cancelled) {
           setStoredToken(null);
           setAuthChecked(true);
-          router.replace("/login");
         }
       }
     };
@@ -293,7 +289,7 @@ export default function ErpApp() {
     return () => {
       cancelled = true;
     };
-  }, [loadAll, router]);
+  }, [loadAll]);
 
   // Keep Firebase Auth session synced with backend RBAC token across reloads
   useEffect(() => {
@@ -317,7 +313,6 @@ export default function ErpApp() {
     await firebaseSignOut().catch(() => {});
     setStoredToken(null);
     setCurrentUser(null);
-    router.replace("/login");
   };
 
   useEffect(() => {
@@ -612,11 +607,22 @@ export default function ErpApp() {
     { id: "governance", label: "Governance & Audit", icon: <ShieldCheck className="h-4 w-4" /> },
   ];
 
-  if (!mounted || !authChecked || !currentUser) {
+  if (!mounted || !authChecked) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-slate-50 text-sm font-medium text-slate-600">
         Verifying session...
       </div>
+    );
+  }
+
+  if (!currentUser) {
+    return (
+      <LoginView
+        onSuccess={(user) => {
+          setCurrentUser(user);
+          loadAll();
+        }}
+      />
     );
   }
 
