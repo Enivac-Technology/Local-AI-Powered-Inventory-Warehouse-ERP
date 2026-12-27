@@ -381,4 +381,9 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ query }),
     }),
+  seedDemoData: (reset = false) =>
+    request<{ seeded: boolean; message: string; counts: Record<string, number> }>(
+      `/api/demo/seed${reset ? "?reset=true" : ""}`,
+      { method: "POST" }
+    ),
 };

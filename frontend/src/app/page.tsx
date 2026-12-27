@@ -271,6 +271,27 @@ export default function ErpApp() {
     }
   };
 
+  const [seedingDemo, setSeedingDemo] = useState(false);
+
+  const handleLoadDemoData = async (reset = false) => {
+    setSeedingDemo(true);
+    try {
+      const res = await api.seedDemoData(reset);
+      if (res.seeded) {
+        showToast(
+          `Loaded demo data: ${res.counts.products} SKUs, ${res.counts.warehouses} warehouses, ${res.counts.movements} movements & ${res.counts.purchase_orders} POs`
+        );
+      } else {
+        showToast(res.message);
+      }
+      await loadAll();
+    } catch (e) {
+      showToast(e instanceof Error ? e.message : "Failed to load demo data");
+    } finally {
+      setSeedingDemo(false);
+    }
+  };
+
   const handleExportCsv = async (path: string, fallback: string, label: string) => {
     try {
       await downloadFile(path, fallback);
@@ -585,6 +606,16 @@ export default function ErpApp() {
               <p className="mt-0.5 text-xs font-medium text-slate-700">Real-Time Inventory, Multi-Warehouse Operations & Offline Predictive Intelligence</p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
+              {products.length === 0 && (
+                <button
+                  onClick={() => handleLoadDemoData(false)}
+                  disabled={seedingDemo}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-gradient-to-r from-indigo-600 to-violet-600 px-3 py-1.5 text-xs font-semibold text-white shadow-sm transition hover:from-indigo-500 hover:to-violet-500 disabled:opacity-50"
+                  title="Populate realistic demo warehouses, SKUs, 75-day sales history, anomalies & POs"
+                >
+                  <Sparkles className="h-3.5 w-3.5" /> {seedingDemo ? "Loading Demo..." : "Load Demo Data"}
+                </button>
+              )}
               <button
                 onClick={() => setShowScanner(true)}
                 className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-300 bg-cyan-50 px-3 py-1.5 text-xs font-semibold text-cyan-800 transition hover:bg-cyan-100"

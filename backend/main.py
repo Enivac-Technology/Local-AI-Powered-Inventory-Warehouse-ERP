@@ -58,6 +58,7 @@ from import_export import (
     parse_tabular_file,
     rows_to_csv_bytes,
 )
+from seed import seed_demo_data
 
 
 def _utcnow() -> datetime:
@@ -189,6 +190,11 @@ def _serialize_po(po: PurchaseOrder) -> PurchaseOrderOut:
 @app.get("/api/health")
 def health_check():
     return {"status": "ok", "mode": "100% local ML (zero external APIs)"}
+
+
+@app.post("/api/demo/seed")
+def seed_demo(reset: bool = Query(default=False), db: Session = Depends(get_db)):
+    return seed_demo_data(db, reset=reset)
 
 
 # ---------------- DASHBOARD SUMMARY ----------------

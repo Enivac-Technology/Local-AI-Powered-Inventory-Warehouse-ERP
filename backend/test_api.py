@@ -260,3 +260,30 @@ def test_edit_archive_manual_po_import_export_and_scanner():
             assert len(download_import_template(ent).body) > 10
     finally:
         db.close()
+
+
+def test_seed_demo_data_and_ml_outputs():
+    from seed import seed_demo_data
+
+    _reset_db()
+    db = SessionLocal()
+    try:
+        res = seed_demo_data(db, reset=True)
+        assert res["seeded"] is True
+        assert res["counts"]["warehouses"] == 3
+        assert res["counts"]["suppliers"] == 4
+        assert res["counts"]["products"] == 14
+        assert res["counts"]["movements"] > 100
+        assert res["counts"]["purchase_orders"] == 3
+
+        # Verify ML models produce meaningful outputs on demo data
+        recs = compute_reorder_recommendations(db)
+        assert any(r["risk_level"] == "CRITICAL" for r in recs)
+
+        anoms = detect_anomalies(db)
+        assert len(anoms) >= 1
+
+        abc = compute_abc_xyz_classification(db)
+        assert len(abc) == 14
+    finally:
+        db.close()

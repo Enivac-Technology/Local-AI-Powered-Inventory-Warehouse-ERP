@@ -1,0 +1,362 @@
+"""Deterministic realistic demo data seeder for Enivac ERP.
+
+Populates warehouses, suppliers, multi-category products with bin locations,
+75 days of seasonal stock movements (plus shrinkage/spike anomalies for
+IsolationForest), and multi-SKU purchase orders.
+
+Usage:
+    python backend/seed.py           # Seed only if DB is empty
+    python backend/seed.py --reset   # Clear existing data and re-seed fresh
+"""
+
+import math
+import random
+import sys
+from datetime import datetime, timedelta, timezone
+from typing import Dict, Any
+
+from sqlalchemy.orm import Session
+
+from database import Base, engine, SessionLocal
+from models import (
+    Warehouse,
+    Supplier,
+    Product,
+    InventoryLevel,
+    StockMovement,
+    PurchaseOrder,
+    PurchaseOrderItem,
+)
+
+
+def _utcnow() -> datetime:
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+def seed_demo_data(db: Session, reset: bool = False) -> Dict[str, Any]:
+    if reset:
+        db.query(PurchaseOrderItem).delete()
+        db.query(PurchaseOrder).delete()
+        db.query(StockMovement).delete()
+        db.query(InventoryLevel).delete()
+        db.query(Product).delete()
+        db.query(Supplier).delete()
+        db.query(Warehouse).delete()
+        db.commit()
+    elif db.query(Product).count() > 0:
+        return {
+            "seeded": False,
+            "message": "Database already contains products. Pass reset=true to replace with fresh demo data.",
+            "counts": {
+                "warehouses": db.query(Warehouse).count(),
+                "suppliers": db.query(Supplier).count(),
+                "products": db.query(Product).count(),
+                "movements": db.query(StockMovement).count(),
+                "purchase_orders": db.query(PurchaseOrder).count(),
+            },
+        }
+
+    rng = random.Random(42)
+    now = _utcnow()
+
+    # 1. Warehouses
+    warehouses_data = [
+        {"name": "East Coast Hub", "code": "WH-EAST", "location": "Newark, NJ", "capacity": 4000},
+        {"name": "West Coast Fulfillment", "code": "WH-WEST", "location": "Ontario, CA", "capacity": 3500},
+        {"name": "Midwest Distribution", "code": "WH-CENT", "location": "Chicago, IL", "capacity": 2500},
+    ]
+    warehouses = [Warehouse(**w) for w in warehouses_data]
+    db.add_all(warehouses)
+    db.flush()
+    wh_east, wh_west, wh_cent = warehouses
+
+    # 2. Suppliers
+    suppliers_data = [
+        {"name": "Apex Electronics Wholesale", "email": "orders@apexelectronics.example", "phone": "+1-800-555-0142", "lead_time_days": 5, "reliability_score": 0.97},
+        {"name": "Pacific Hardware & Industrial", "email": "supply@pacifichardware.example", "phone": "+1-800-555-0188", "lead_time_days": 8, "reliability_score": 0.93},
+        {"name": "MetroPack Logistics Supply", "email": "sales@metropack.example", "phone": "+1-800-555-0124", "lead_time_days": 3, "reliability_score": 0.99},
+        {"name": "GlobalTech Components Ltd.", "email": "po@globaltech.example", "phone": "+1-800-555-0195", "lead_time_days": 12, "reliability_score": 0.89},
+    ]
+    suppliers = [Supplier(**s) for s in suppliers_data]
+    db.add_all(suppliers)
+    db.flush()
+    sup_apex, sup_pac, sup_metro, sup_global = suppliers
+
+    # 3. Products (mix of ABC revenue tiers, XYZ variability, and Healthy/Warning/Critical stock)
+    # tuple: sku, name, category, cost, price, rop, safety, supplier, stock_map [(wh, qty, bin)], daily_demand, trend, volatility
+    products_spec = [
+        ("EL-1001", "Pro Wireless Barcode Scanner", "Electronics", 42.00, 119.99, 40, 18, sup_apex,
+         [(wh_east, 12, "A-01"), (wh_west, 8, "A-02")], 6.5, 0.03, 0.22),  # CRITICAL, A-X, growing
+        ("EL-1002", "Thermal Shipping Label Printer 4x6", "Electronics", 95.00, 219.00, 25, 10, sup_apex,
+         [(wh_east, 18, "A-04"), (wh_west, 11, "A-05"), (wh_cent, 6, "B-01")], 3.4, 0.02, 0.28),  # WARNING, A-X
+        ("EL-1003", "Industrial Handheld RFID Reader", "Electronics", 165.00, 349.00, 15, 6, sup_global,
+         [(wh_east, 5, "A-08"), (wh_west, 4, "A-09")], 1.8, 0.01, 0.65),  # CRITICAL, A-Y
+        ("EL-1004", "USB-C Multi-Port Dock Station", "Electronics", 24.50, 59.99, 45, 20, sup_apex,
+         [(wh_east, 85, "A-12"), (wh_west, 64, "A-14")], 4.8, 0.00, 0.30),  # HEALTHY, A-X
+        ("HW-2001", "Heavy-Duty Steel Shelving Unit", "Hardware", 68.00, 149.00, 20, 8, sup_pac,
+         [(wh_east, 22, "C-01"), (wh_cent, 14, "C-02")], 1.9, 0.01, 0.45),  # HEALTHY, B-X
+        ("HW-2002", "Hydraulic Pallet Jack 5500lb", "Hardware", 240.00, 489.00, 8, 3, sup_pac,
+         [(wh_east, 4, "D-01"), (wh_west, 3, "D-02")], 0.6, 0.00, 0.85),  # WARNING, B-Y
+        ("HW-2003", "Digital Bench Scale 150lb", "Hardware", 38.00, 89.50, 25, 10, sup_pac,
+         [(wh_west, 42, "C-06"), (wh_cent, 28, "C-07")], 2.1, -0.01, 0.35),  # HEALTHY, B-X
+        ("AC-3001", "2x1 Direct Thermal Labels (1000/Roll)", "Accessories", 4.20, 12.99, 120, 50, sup_metro,
+         [(wh_east, 38, "E-01"), (wh_west, 24, "E-02"), (wh_cent, 18, "E-03")], 14.0, 0.04, 0.25),  # CRITICAL, B-X
+        ("AC-3002", "4x6 Shipping Labels Fanfold (500pk)", "Accessories", 6.50, 17.50, 100, 40, sup_metro,
+         [(wh_east, 145, "E-04"), (wh_west, 110, "E-05")], 11.5, 0.02, 0.22),  # HEALTHY, B-X
+        ("AC-3003", "Scanner Replacement Battery Pack", "Accessories", 11.00, 29.99, 30, 12, sup_global,
+         [(wh_east, 22, "E-09"), (wh_west, 10, "E-10")], 1.4, -0.01, 1.15),  # WARNING, C-Z
+        ("PK-4001", "Corrugated Shipping Boxes 12x9x6 (25pk)", "Packaging", 14.00, 32.00, 80, 30, sup_metro,
+         [(wh_east, 190, "F-01"), (wh_west, 160, "F-02"), (wh_cent, 95, "F-03")], 9.2, 0.01, 0.30),  # HEALTHY, A-X
+        ("PK-4002", "Heavy-Duty Packing Tape (36 Rolls)", "Packaging", 22.00, 48.00, 40, 15, sup_metro,
+         [(wh_east, 65, "F-06"), (wh_cent, 48, "F-07")], 3.5, 0.00, 0.40),  # HEALTHY, B-X
+        ("SF-5001", "High-Vis ANSI Class 2 Safety Vest", "Safety Gear", 5.80, 16.50, 50, 20, sup_pac,
+         [(wh_east, 95, "G-01"), (wh_west, 70, "G-02")], 1.6, 0.00, 0.70),  # HEALTHY, C-Y
+        ("SF-5002", "Cut-Resistant Warehouse Gloves (12pr)", "Safety Gear", 15.50, 36.00, 35, 15, sup_pac,
+         [(wh_east, 14, "G-04"), (wh_west, 11, "G-05")], 2.4, 0.02, 0.55),  # WARNING, C-Y
+    ]
+
+    products = []
+    prod_meta = []
+    for sku, name, cat, cost, price, rop, safety, sup, stock_map, daily, trend, vol in products_spec:
+        p = Product(
+            sku=sku,
+            name=name,
+            category=cat,
+            description=f"Commercial-grade {name.lower()} for warehouse and retail operations.",
+            unit_cost=cost,
+            selling_price=price,
+            reorder_point=rop,
+            safety_stock=safety,
+            supplier_id=sup.id,
+            is_archived=False,
+        )
+        db.add(p)
+        db.flush()
+        products.append(p)
+        prod_meta.append((p, stock_map, daily, trend, vol))
+
+        for wh, qty, bin_loc in stock_map:
+            db.add(
+                InventoryLevel(
+                    product_id=p.id,
+                    warehouse_id=wh.id,
+                    quantity_on_hand=qty,
+                    reserved_qty=min(qty // 6, 8),
+                    bin_location=bin_loc,
+                )
+            )
+
+    # 4. Historical Stock Movements (75 days of seasonal sales + restocks + transfers)
+    movements = []
+    days_back = 75
+    for p, stock_map, base_daily, trend, vol in prod_meta:
+        primary_wh = stock_map[0][0]
+        secondary_wh = stock_map[1][0] if len(stock_map) > 1 else primary_wh
+
+        for d_offset in range(days_back, 0, -1):
+            day_dt = (now - timedelta(days=d_offset)).replace(hour=rng.randint(9, 17), minute=rng.randint(0, 59))
+            dow = day_dt.weekday()
+            # Weekday higher demand, weekend softer
+            dow_factor = 1.18 if dow < 5 else 0.55
+            # Linear trend over the 75-day window
+            trend_factor = 1.0 + trend * ((days_back - d_offset) / 30.0)
+            # Mild monthly seasonality
+            season_factor = 1.0 + 0.12 * math.sin(2 * math.pi * day_dt.day / 30.0)
+            mean_q = max(0.0, base_daily * dow_factor * trend_factor * season_factor)
+
+            qty_out = int(round(max(0.0, rng.gauss(mean_q, max(0.5, mean_q * vol)))))
+            if qty_out > 0:
+                wh = primary_wh if rng.random() < 0.72 else secondary_wh
+                movements.append(
+                    StockMovement(
+                        product_id=p.id,
+                        warehouse_id=wh.id,
+                        movement_type="OUT",
+                        quantity=-qty_out,
+                        unit_price=p.selling_price,
+                        reference=f"SO-{day_dt.strftime('%Y%m%d')}-{rng.randint(100, 999)}",
+                        notes="Customer order dispatch",
+                        created_at=day_dt,
+                    )
+                )
+
+            # Periodic replenishment every ~14 days
+            if d_offset % 14 == 0:
+                restock_qty = max(10, int(round(base_daily * 14)))
+                movements.append(
+                    StockMovement(
+                        product_id=p.id,
+                        warehouse_id=primary_wh.id,
+                        movement_type="IN",
+                        quantity=restock_qty,
+                        unit_price=p.unit_cost,
+                        reference=f"RCV-{day_dt.strftime('%Y%m%d')}",
+                        notes="Scheduled supplier replenishment",
+                        created_at=day_dt - timedelta(hours=2),
+                    )
+                )
+
+    # Add a couple of warehouse transfers
+    for idx in range(3):
+        p = products[idx]
+        trf_dt = (now - timedelta(days=5 + idx * 4)).replace(hour=11, minute=15)
+        ref = f"TRF-{trf_dt.strftime('%Y%m%d')}-{idx + 1}"
+        movements.append(
+            StockMovement(
+                product_id=p.id,
+                warehouse_id=wh_east.id,
+                movement_type="TRANSFER_OUT",
+                quantity=-10,
+                unit_price=p.unit_cost,
+                reference=ref,
+                notes=f"Transfer to {wh_west.name}",
+                created_at=trf_dt,
+            )
+        )
+        movements.append(
+            StockMovement(
+                product_id=p.id,
+                warehouse_id=wh_west.id,
+                movement_type="TRANSFER_IN",
+                quantity=10,
+                unit_price=p.unit_cost,
+                reference=ref,
+                notes=f"Transfer from {wh_east.name}",
+                created_at=trf_dt,
+            )
+        )
+
+    # Inject 4 realistic anomalies so IsolationForest flags HIGH & MEDIUM alerts
+    anomaly_events = [
+        # Late-night negative adjustment (potential shrinkage)
+        StockMovement(
+            product_id=products[0].id,
+            warehouse_id=wh_east.id,
+            movement_type="ADJUSTMENT",
+            quantity=-26,
+            unit_price=products[0].unit_cost,
+            reference="ADJ-AUDIT-01",
+            notes="Unexplained cycle count variance (after-hours audit)",
+            created_at=(now - timedelta(days=3)).replace(hour=23, minute=40),
+        ),
+        # Sudden 5x outbound spike
+        StockMovement(
+            product_id=products[1].id,
+            warehouse_id=wh_west.id,
+            movement_type="OUT",
+            quantity=-32,
+            unit_price=products[1].selling_price,
+            reference="SO-BULK-991",
+            notes="Unusually large single-order dispatch",
+            created_at=(now - timedelta(days=6)).replace(hour=16, minute=20),
+        ),
+        # Negative shrinkage adjustment on RFID readers
+        StockMovement(
+            product_id=products[2].id,
+            warehouse_id=wh_east.id,
+            movement_type="ADJUSTMENT",
+            quantity=-18,
+            unit_price=products[2].unit_cost,
+            reference="ADJ-DMG-04",
+            notes="Missing units flagged during bin inspection",
+            created_at=(now - timedelta(days=9)).replace(hour=2, minute=10),
+        ),
+        # Large outbound spike on thermal labels
+        StockMovement(
+            product_id=products[7].id,
+            warehouse_id=wh_east.id,
+            movement_type="OUT",
+            quantity=-85,
+            unit_price=products[7].selling_price,
+            reference="SO-PROMO-404",
+            notes="Unscheduled wholesale pickup",
+            created_at=(now - timedelta(days=12)).replace(hour=19, minute=5),
+        ),
+    ]
+    movements.extend(anomaly_events)
+    db.add_all(movements)
+
+    # 5. Purchase Orders (multi-SKU DRAFT, ORDERED, RECEIVED)
+    po1 = PurchaseOrder(
+        po_number=f"PO-{now.strftime('%Y%m%d')}-001",
+        supplier_id=sup_apex.id,
+        warehouse_id=wh_east.id,
+        status="DRAFT",
+        expected_date=now + timedelta(days=5),
+        notes="Urgent multi-SKU restock for critical electronics SKUs",
+        created_at=now - timedelta(hours=6),
+    )
+    db.add(po1)
+    db.flush()
+    db.add_all([
+        PurchaseOrderItem(purchase_order_id=po1.id, product_id=products[0].id, quantity=60, unit_cost=products[0].unit_cost),
+        PurchaseOrderItem(purchase_order_id=po1.id, product_id=products[1].id, quantity=25, unit_cost=products[1].unit_cost),
+    ])
+
+    po2 = PurchaseOrder(
+        po_number=f"PO-{now.strftime('%Y%m%d')}-002",
+        supplier_id=sup_metro.id,
+        warehouse_id=wh_east.id,
+        status="ORDERED",
+        expected_date=now + timedelta(days=2),
+        notes="Expedited thermal label & box replenishment",
+        created_at=now - timedelta(days=2),
+    )
+    db.add(po2)
+    db.flush()
+    db.add_all([
+        PurchaseOrderItem(purchase_order_id=po2.id, product_id=products[7].id, quantity=200, unit_cost=products[7].unit_cost),
+        PurchaseOrderItem(purchase_order_id=po2.id, product_id=products[10].id, quantity=80, unit_cost=products[10].unit_cost),
+    ])
+
+    po3 = PurchaseOrder(
+        po_number=f"PO-{(now - timedelta(days=10)).strftime('%Y%m%d')}-003",
+        supplier_id=sup_pac.id,
+        warehouse_id=wh_west.id,
+        status="RECEIVED",
+        expected_date=now - timedelta(days=3),
+        received_at=now - timedelta(days=3),
+        notes="Received in full at West Coast dock",
+        created_at=now - timedelta(days=10),
+    )
+    db.add(po3)
+    db.flush()
+    db.add_all([
+        PurchaseOrderItem(purchase_order_id=po3.id, product_id=products[4].id, quantity=15, unit_cost=products[4].unit_cost),
+        PurchaseOrderItem(purchase_order_id=po3.id, product_id=products[13].id, quantity=40, unit_cost=products[13].unit_cost),
+    ])
+
+    db.commit()
+
+    return {
+        "seeded": True,
+        "message": "Demo data loaded successfully!",
+        "counts": {
+            "warehouses": len(warehouses),
+            "suppliers": len(suppliers),
+            "products": len(products),
+            "movements": len(movements),
+            "purchase_orders": 3,
+        },
+    }
+
+
+if __name__ == "__main__":
+    from sqlalchemy import inspect as sa_inspect, text as sa_text
+
+    reset_flag = "--reset" in sys.argv
+    Base.metadata.create_all(bind=engine)
+    inspector = sa_inspect(engine)
+    default_expr = "0" if engine.dialect.name == "sqlite" else "FALSE"
+    for tbl in ("warehouses", "suppliers", "products"):
+        if inspector.has_table(tbl):
+            cols = {c["name"] for c in inspector.get_columns(tbl)}
+            if "is_archived" not in cols:
+                with engine.begin() as conn:
+                    conn.execute(sa_text(f"ALTER TABLE {tbl} ADD COLUMN is_archived BOOLEAN NOT NULL DEFAULT {default_expr}"))
+    session = SessionLocal()
+    try:
+        result = seed_demo_data(session, reset=reset_flag)
+        print(result)
+    finally:
+        session.close()
