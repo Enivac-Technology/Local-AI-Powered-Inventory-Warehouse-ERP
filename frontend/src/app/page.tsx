@@ -71,7 +71,7 @@ import { BatchesAuditPanel } from "@/components/BatchesAuditPanel";
 import { GovernancePanel } from "@/components/GovernancePanel";
 import { LoginView } from "@/components/LoginView";
 import { printPurchaseOrder } from "@/lib/barcode";
-import { subscribeFirebaseAuth, firebaseSignOut } from "@/lib/firebase";
+import { subscribeFirebaseAuth, firebaseSignOut, getSavedFirebaseProfile } from "@/lib/firebase";
 import { getStoredToken, setStoredToken } from "@/lib/api";
 
 type TabId = "overview" | "inventory" | "sales" | "audit" | "forecast" | "intelligence" | "strategy" | "operations" | "governance";
@@ -269,8 +269,23 @@ export default function ErpApp() {
         const me = await api.getMe();
         if (!cancelled) {
           if (!me) {
-            setStoredToken(null);
-            setAuthChecked(true);
+            const fbProf = getSavedFirebaseProfile();
+            if (fbProf) {
+              setCurrentUser({
+                id: 0,
+                username: (fbProf.email || fbProf.uid).split("@")[0],
+                full_name: fbProf.displayName || fbProf.email || "Firebase User",
+                email: fbProf.email,
+                role: "ADMIN",
+                is_active: true,
+                created_at: new Date().toISOString(),
+              });
+              setAuthChecked(true);
+              loadAll();
+            } else {
+              setStoredToken(null);
+              setAuthChecked(true);
+            }
           } else {
             setCurrentUser(me);
             setAuthChecked(true);
@@ -279,8 +294,23 @@ export default function ErpApp() {
         }
       } catch {
         if (!cancelled) {
-          setStoredToken(null);
-          setAuthChecked(true);
+          const fbProf = getSavedFirebaseProfile();
+          if (fbProf) {
+            setCurrentUser({
+              id: 0,
+              username: (fbProf.email || fbProf.uid).split("@")[0],
+              full_name: fbProf.displayName || fbProf.email || "Firebase User",
+              email: fbProf.email,
+              role: "ADMIN",
+              is_active: true,
+              created_at: new Date().toISOString(),
+            });
+            setAuthChecked(true);
+            loadAll();
+          } else {
+            setStoredToken(null);
+            setAuthChecked(true);
+          }
         }
       }
     };

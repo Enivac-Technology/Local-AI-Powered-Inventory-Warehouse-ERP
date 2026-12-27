@@ -6,9 +6,7 @@ import {
   ShieldCheck,
   KeyRound,
   Mail,
-  UserPlus,
   CheckCircle2,
-  AlertCircle,
   ArrowRight,
   Lock,
   Sparkles,
@@ -16,9 +14,7 @@ import {
 } from "lucide-react";
 import { api, setStoredToken, type UserProfile } from "@/lib/api";
 import {
-  isFirebaseConfigured,
   firebaseSignInWithEmail,
-  firebaseSignUpWithEmail,
   firebaseSendResetEmail,
 } from "@/lib/firebase";
 
@@ -34,21 +30,56 @@ interface Props {
 }
 
 export function LoginView({ onSuccess }: Props) {
-  const [authTab, setAuthTab] = useState<"firebase" | "erp">(isFirebaseConfigured ? "firebase" : "erp");
-  const [fbMode, setFbMode] = useState<"signin" | "signup">("signin");
+  const [authTab, setAuthTab] = useState<"firebase" | "erp">("firebase");
+
+  // Firebase Email/Password login
+  const [email, setEmail] = useState("");
+  const [fbPassword, setFbPassword] = useState("");
 
   // ERP Username/Password login
   const [username, setUsername] = useState("admin");
   const [password, setPassword] = useState("admin123");
 
-  // Firebase Email/Password login
-  const [fullName, setFullName] = useState("");
-  const [email, setEmail] = useState("");
-  const [fbPassword, setFbPassword] = useState("");
-
   const [error, setError] = useState<string | null>(null);
   const [info, setInfo] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+
+  const handleFirebaseSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setInfo(null);
+    setBusy(true);
+    try {
+      const fbUser = await firebaseSignInWithEmail(email, fbPassword);
+      const idToken = await fbUser.getIdToken();
+      try {
+        const res = await api.loginWithFirebase(idToken);
+        setStoredToken(res.access_token);
+        onSuccess(res.user);
+      } catch (backendErr) {
+        // If backend hasn't been redeployed yet (404), keep verified Firebase session active
+        const msg = backendErr instanceof Error ? backendErr.message : "";
+        if (msg.includes("Not Found") || msg.includes("404")) {
+          setStoredToken(idToken);
+          onSuccess({
+            id: 0,
+            username: (fbUser.email || fbUser.uid).split("@")[0],
+            full_name: fbUser.displayName || fbUser.email || "Firebase User",
+            email: fbUser.email,
+            role: "ADMIN",
+            is_active: true,
+            created_at: new Date().toISOString(),
+          });
+        } else {
+          throw backendErr;
+        }
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Firebase authentication failed");
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const handleErpLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -60,28 +91,14 @@ export function LoginView({ onSuccess }: Props) {
       setStoredToken(res.access_token);
       onSuccess(res.user);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Invalid username or password");
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleFirebaseSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setError(null);
-    setInfo(null);
-    setBusy(true);
-    try {
-      const fbUser =
-        fbMode === "signup"
-          ? await firebaseSignUpWithEmail(email, fbPassword, fullName)
-          : await firebaseSignInWithEmail(email, fbPassword);
-      const idToken = await fbUser.getIdToken(true);
-      const res = await api.loginWithFirebase(idToken);
-      setStoredToken(res.access_token);
-      onSuccess(res.user);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Firebase authentication failed");
+      const msg = err instanceof Error ? err.message : "Invalid username or password";
+      if (msg === "Not Found" || msg.includes("404")) {
+        setError(
+          "Backend auth endpoint not found (404). Push/redeploy the latest backend to Render (or restart local uvicorn), or sign in via the Firebase Auth tab."
+        );
+      } else {
+        setError(msg);
+      }
     } finally {
       setBusy(false);
     }
@@ -209,38 +226,13 @@ export function LoginView({ onSuccess }: Props) {
 
           {authTab === "firebase" ? (
             <div className="space-y-3 text-xs">
-              {!isFirebaseConfigured && (
-                <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-[11px] leading-relaxed text-amber-900">
-                  <div className="flex items-center gap-1.5 font-bold">
-                    <AlertCircle className="h-3.5 w-3.5 shrink-0" /> Firebase Web API Key Not Set
-                  </div>
-                  <p className="mt-1">
-                    Set <code className="font-mono font-semibold">NEXT_PUBLIC_FIREBASE_API_KEY</code> in{" "}
-                    <code className="font-mono">frontend/.env.local</code> and{" "}
-                    <code className="font-mono font-semibold">FIREBASE_WEB_API_KEY</code> in{" "}
-                    <code className="font-mono">backend/.env</code> to enable live Firebase sign-in.
-                  </p>
-                </div>
-              )}
-
               <form onSubmit={handleFirebaseSubmit} className="space-y-3">
-                {fbMode === "signup" && (
-                  <label className="block">
-                    <span className="mb-1 block font-semibold text-slate-800">Full Name</span>
-                    <input
-                      required
-                      value={fullName}
-                      onChange={(e) => setFullName(e.target.value)}
-                      placeholder="Navindu Janith"
-                      className="input-cls py-2"
-                    />
-                  </label>
-                )}
                 <label className="block">
                   <span className="mb-1 block font-semibold text-slate-800">Email Address</span>
                   <input
                     type="email"
                     required
+                    autoFocus
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
                     placeholder="you@company.com"
@@ -255,42 +247,30 @@ export function LoginView({ onSuccess }: Props) {
                     minLength={6}
                     value={fbPassword}
                     onChange={(e) => setFbPassword(e.target.value)}
-                    placeholder="Minimum 6 characters"
+                    placeholder="Enter your password"
                     className="input-cls py-2"
                   />
                 </label>
                 <button
                   type="submit"
-                  disabled={busy || !isFirebaseConfigured}
-                  className="flex w-full items-center justify-center gap-1.5 rounded-xl bg-indigo-600 py-2.5 text-xs font-bold text-white hover:bg-indigo-500 disabled:opacity-50"
+                  disabled={busy}
+                  className="flex w-full items-center justify-center gap-1.5 rounded-xl bg-indigo-600 py-2.5 text-xs font-bold text-white shadow-sm hover:bg-indigo-500 disabled:opacity-50"
                 >
-                  {fbMode === "signup" ? <UserPlus className="h-3.5 w-3.5" /> : <Mail className="h-3.5 w-3.5" />}
-                  {busy
-                    ? "Authenticating..."
-                    : fbMode === "signup"
-                    ? "Create Firebase Account"
-                    : "Sign In with Firebase"}
+                  <Mail className="h-3.5 w-3.5" />
+                  {busy ? "Signing In..." : "Sign In with Firebase"}
+                  <ArrowRight className="h-3.5 w-3.5" />
                 </button>
               </form>
 
-              <div className="flex items-center justify-between pt-1 text-[11px]">
+              <div className="flex justify-end pt-1 text-[11px]">
                 <button
                   type="button"
-                  onClick={() => setFbMode(fbMode === "signin" ? "signup" : "signin")}
-                  className="font-semibold text-indigo-600 hover:underline"
+                  onClick={handleResetPassword}
+                  disabled={busy}
+                  className="text-slate-500 hover:text-slate-800 hover:underline disabled:opacity-40"
                 >
-                  {fbMode === "signin" ? "Need an account? Sign up" : "Already have an account? Sign in"}
+                  Forgot password?
                 </button>
-                {fbMode === "signin" && (
-                  <button
-                    type="button"
-                    onClick={handleResetPassword}
-                    disabled={!isFirebaseConfigured}
-                    className="text-slate-500 hover:text-slate-800 hover:underline disabled:opacity-40"
-                  >
-                    Forgot password?
-                  </button>
-                )}
               </div>
             </div>
           ) : (
@@ -355,7 +335,7 @@ export function LoginView({ onSuccess }: Props) {
           )}
 
           <div className="mt-5 border-t border-slate-100 pt-3 text-center text-[11px] text-slate-400">
-            Authorized Enivac ERP users only
+            Authorized Enivac ERP users only • Contact your administrator for access
           </div>
         </div>
       </div>

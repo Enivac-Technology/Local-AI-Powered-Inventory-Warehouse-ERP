@@ -4,9 +4,14 @@
  * Keeps Next.js static export bundles tiny and avoids heavy Firestore/gRPC deps.
  */
 
-const FIREBASE_API_KEY = (process.env.NEXT_PUBLIC_FIREBASE_API_KEY || "").trim();
+// Public Firebase Web App config for enivac-erp (safe to expose client-side per Firebase docs;
+// can still be overridden via NEXT_PUBLIC_FIREBASE_API_KEY env var)
+const FIREBASE_API_KEY = (
+  process.env.NEXT_PUBLIC_FIREBASE_API_KEY || "AIzaSyCpW2CGmkZ71eoMdj08hdGHEOFPNWz_Mzw"
+).trim();
 const REFRESH_TOKEN_KEY = "enivac_firebase_refresh_token";
 const ID_TOKEN_KEY = "enivac_firebase_id_token";
+const FB_PROFILE_KEY = "enivac_firebase_profile";
 
 export const isFirebaseConfigured = Boolean(FIREBASE_API_KEY);
 
@@ -48,10 +53,21 @@ async function firebasePost<T>(endpoint: string, body: Record<string, unknown>):
   return data as T;
 }
 
-function saveFirebaseTokens(idToken: string, refreshToken: string) {
+function saveFirebaseTokens(idToken: string, refreshToken: string, profile?: { uid: string; email: string; displayName: string }) {
   if (typeof window === "undefined") return;
   window.localStorage.setItem(ID_TOKEN_KEY, idToken);
   if (refreshToken) window.localStorage.setItem(REFRESH_TOKEN_KEY, refreshToken);
+  if (profile) window.localStorage.setItem(FB_PROFILE_KEY, JSON.stringify(profile));
+}
+
+export function getSavedFirebaseProfile(): { uid: string; email: string; displayName: string } | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = window.localStorage.getItem(FB_PROFILE_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
 }
 
 export async function refreshFirebaseIdToken(): Promise<string | null> {
@@ -86,7 +102,11 @@ function buildResult(data: {
   idToken: string;
   refreshToken?: string;
 }): FirebaseAuthResult {
-  saveFirebaseTokens(data.idToken, data.refreshToken || "");
+  saveFirebaseTokens(data.idToken, data.refreshToken || "", {
+    uid: data.localId,
+    email: data.email || "",
+    displayName: data.displayName || "",
+  });
   return {
     uid: data.localId,
     email: data.email || "",
@@ -155,6 +175,7 @@ export async function firebaseSignOut(): Promise<void> {
   if (typeof window === "undefined") return;
   window.localStorage.removeItem(ID_TOKEN_KEY);
   window.localStorage.removeItem(REFRESH_TOKEN_KEY);
+  window.localStorage.removeItem(FB_PROFILE_KEY);
 }
 
 export function subscribeFirebaseAuth(cb: (user: { getIdToken: () => Promise<string> } | null) => void): () => void {
