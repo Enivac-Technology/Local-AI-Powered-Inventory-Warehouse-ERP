@@ -479,6 +479,110 @@ def seed_demo_data(db: Session, reset: bool = False) -> Dict[str, Any]:
     }
 
 
+def seed_daily_demo_data(db: Session, force: bool = False) -> Dict[str, Any]:
+    """Generate one fresh day of realistic ERP activity (idempotent per UTC day).
+
+    Safe to call from a daily GitHub Actions cron or scheduler:
+    - Skips if today's DAILY-YYYYMMDD movements already exist (unless force=True).
+    - Seeds full demo dataset first if the database is empty.
+    - Adds realistic outbound sales, auto-replenishment for low-stock SKUs, and keeps
+      forecast & KPI charts live every single day.
+    """
+    if db.query(Product).filter(Product.is_archived == False).count() == 0:  # noqa: E712
+        return seed_demo_data(db, reset=False)
+
+    now = _utcnow()
+    day_tag = now.strftime("%Y%m%d")
+    ref_prefix = f"DAILY-{day_tag}"
+
+    if not force:
+        already = (
+            db.query(StockMovement)
+            .filter(StockMovement.reference.like(f"{ref_prefix}%"))
+            .first()
+        )
+        if already is not None:
+            return {
+                "ran": False,
+                "date": now.strftime("%Y-%m-%d"),
+                "message": f"Daily demo data already generated for {now.strftime('%Y-%m-%d')}.",
+                "movements_added": 0,
+            }
+
+    rng = random.Random(int(day_tag))
+    products = (
+        db.query(Product)
+        .filter(Product.is_archived == False)  # noqa: E712
+        .order_by(Product.sku.asc())
+        .all()
+    )
+    # Keep our 2 dead-stock demo SKUs idle so Dead Stock Analyzer stays realistic
+    dead_skus = {"AC-3003", "SF-5001"}
+    active_prods = [p for p in products if p.sku not in dead_skus and len(p.inventory_levels) > 0]
+    if not active_prods:
+        return {"ran": False, "date": now.strftime("%Y-%m-%d"), "message": "No active stocked products", "movements_added": 0}
+
+    sample_count = min(len(active_prods), rng.randint(6, 9))
+    chosen = rng.sample(active_prods, k=sample_count)
+    added = 0
+    restocked = 0
+
+    for idx, p in enumerate(chosen, start=1):
+        # Pick warehouse with highest stock for this SKU
+        levels = sorted(p.inventory_levels, key=lambda l: l.quantity_on_hand, reverse=True)
+        lvl = levels[0]
+        available = max(0, lvl.quantity_on_hand - lvl.reserved_qty)
+
+        # If stock is very low, simulate an inbound supplier replenishment first
+        if available < max(6, p.safety_stock // 2):
+            in_qty = max(15, p.reorder_point)
+            lvl.quantity_on_hand += in_qty
+            db.add(
+                StockMovement(
+                    product_id=p.id,
+                    warehouse_id=lvl.warehouse_id,
+                    movement_type="IN",
+                    quantity=in_qty,
+                    unit_price=p.unit_cost,
+                    reference=f"{ref_prefix}-RCV-{idx}",
+                    notes="Auto daily demo replenishment",
+                    performed_by="System",
+                    created_at=now.replace(hour=8, minute=rng.randint(0, 55)),
+                )
+            )
+            added += 1
+            restocked += 1
+            available = max(0, lvl.quantity_on_hand - lvl.reserved_qty)
+
+        if available > 0:
+            max_sell = min(available, max(2, int(round(p.reorder_point * 0.22))))
+            sell_qty = rng.randint(1, max(1, max_sell))
+            lvl.quantity_on_hand -= sell_qty
+            db.add(
+                StockMovement(
+                    product_id=p.id,
+                    warehouse_id=lvl.warehouse_id,
+                    movement_type="OUT",
+                    quantity=-sell_qty,
+                    unit_price=p.selling_price,
+                    reference=f"{ref_prefix}-SO-{idx}",
+                    notes="Auto daily demo customer dispatch",
+                    performed_by="System",
+                    created_at=now.replace(hour=rng.randint(9, 17), minute=rng.randint(0, 59)),
+                )
+            )
+            added += 1
+
+    db.commit()
+    return {
+        "ran": True,
+        "date": now.strftime("%Y-%m-%d"),
+        "message": f"Generated {added} daily demo movements ({restocked} auto-restocks) for {now.strftime('%Y-%m-%d')}.",
+        "movements_added": added,
+        "restocks_added": restocked,
+    }
+
+
 if __name__ == "__main__":
     from sqlalchemy import inspect as sa_inspect, text as sa_text
 

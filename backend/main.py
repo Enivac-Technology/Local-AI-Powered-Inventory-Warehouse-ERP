@@ -107,7 +107,7 @@ from import_export import (
     parse_tabular_file,
     rows_to_csv_bytes,
 )
-from seed import seed_demo_data
+from seed import seed_demo_data, seed_daily_demo_data
 
 
 def _utcnow() -> datetime:
@@ -291,6 +291,22 @@ def health_check():
 @app.post("/api/demo/seed")
 def seed_demo(reset: bool = Query(default=False), db: Session = Depends(get_db)):
     return seed_demo_data(db, reset=reset)
+
+
+@app.post("/api/demo/daily-tick")
+def run_daily_demo_tick(force: bool = Query(default=False), db: Session = Depends(get_db)):
+    res = seed_daily_demo_data(db, force=force)
+    if res.get("ran"):
+        _record_audit(
+            db,
+            None,
+            action="DAILY_DEMO_TICK",
+            entity_type="system",
+            entity_id=res.get("date", ""),
+            summary=res.get("message", "Generated daily demo data"),
+        )
+        db.commit()
+    return res
 
 
 # ---------------- DASHBOARD SUMMARY ----------------

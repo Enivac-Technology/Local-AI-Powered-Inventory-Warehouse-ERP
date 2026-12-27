@@ -55,6 +55,7 @@ from main import (
     acknowledge_alert,
     update_alert_config,
     dispatch_alerts,
+    run_daily_demo_tick,
 )
 from schemas import (
     WarehouseCreate,
@@ -360,6 +361,14 @@ def test_seed_demo_data_and_ml_outputs():
         assert any(c["needs_calibration"] for c in cards)
         cal = calibrate_suppliers(SupplierCalibrateRequest(supplier_id=None), db=db)
         assert cal["calibrated_count"] >= 1
+
+        # 5. Daily Auto Demo Data Tick (runs once per day, idempotent on repeat)
+        tick1 = run_daily_demo_tick(force=False, db=db)
+        assert tick1["ran"] is True
+        assert tick1["movements_added"] >= 6
+        tick2 = run_daily_demo_tick(force=False, db=db)
+        assert tick2["ran"] is False
+        assert tick2["movements_added"] == 0
     finally:
         db.close()
 

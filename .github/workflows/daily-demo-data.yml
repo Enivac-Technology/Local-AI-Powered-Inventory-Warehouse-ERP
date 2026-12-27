@@ -1,0 +1,22 @@
+name: Daily Auto Demo Data
+
+on:
+  schedule:
+    # Runs every day at 00:15 UTC
+    - cron: "15 0 * * *"
+  workflow_dispatch:
+
+jobs:
+  daily_demo_tick:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Wake Backend & Generate Daily Demo Data
+        env:
+          API_URL: ${{ secrets.NEXT_PUBLIC_API_URL || 'https://enivac-erp-backend.onrender.com' }}
+        run: |
+          echo "Waking Render backend at $API_URL..."
+          curl -fsSL --retry 4 --retry-delay 15 --max-time 60 "$API_URL/api/health" || true
+          echo ""
+          echo "Triggering daily demo data tick..."
+          curl -fsSL --retry 3 --retry-delay 10 --max-time 60 -X POST "$API_URL/api/demo/daily-tick"
+          echo ""
