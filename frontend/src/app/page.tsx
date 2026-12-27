@@ -666,10 +666,6 @@ export default function ErpApp() {
             <div className="flex items-center gap-1.5 text-base font-extrabold tracking-tight text-white">
               Enivac <span className="bg-gradient-to-r from-indigo-400 to-cyan-300 bg-clip-text text-transparent">ERP</span>
             </div>
-            <div className="flex items-center gap-1 text-[11px] font-medium text-emerald-400">
-              <span className="inline-block h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse" />
-              Local AI • Zero APIs
-            </div>
           </div>
         </div>
 
