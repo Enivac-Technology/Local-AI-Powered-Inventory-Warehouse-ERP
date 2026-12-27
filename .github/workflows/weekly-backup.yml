@@ -1,0 +1,27 @@
+name: Weekly Automated ERP Backup
+
+on:
+  schedule:
+    # Every Sunday at 02:00 UTC
+    - cron: "0 2 * * 0"
+  workflow_dispatch:
+
+jobs:
+  backup_database:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Wake Backend & Download Full JSON/CSV ZIP Backup
+        env:
+          API_URL: ${{ secrets.NEXT_PUBLIC_API_URL || 'https://enivac-erp-backend.onrender.com' }}
+        run: |
+          curl -fsSL --retry 4 --retry-delay 15 --max-time 60 "$API_URL/api/health" || true
+          STAMP=$(date -u +"%Y%m%d_%H%M")
+          curl -fsSL --retry 3 --retry-delay 10 --max-time 90 "$API_URL/api/backup/export" -o "enivac_erp_backup_${STAMP}.zip"
+          ls -lh enivac_erp_backup_*.zip
+
+      - name: Retain Backup Artifact (90 Days)
+        uses: actions/upload-artifact@v4
+        with:
+          name: enivac-erp-weekly-backup
+          path: enivac_erp_backup_*.zip
+          retention-days: 90

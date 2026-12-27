@@ -1,4 +1,11 @@
-import type { PurchaseOrder, SalesOrder } from "@/lib/api";
+import type {
+  PurchaseOrder,
+  SalesOrder,
+  BusinessSettings,
+  PickListResponse,
+  ReturnOrderItem,
+  ExecutiveSummaryResponse,
+} from "@/lib/api";
 
 // ============================================================
 // 1. Pure-TypeScript Code 128B Barcode Generator (SVG)
@@ -286,7 +293,7 @@ const PRINT_LOGO_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 
 // ============================================================
 // 4. Printable Purchase Order PDF / HTML View
 // ============================================================
-export function printPurchaseOrder(po: PurchaseOrder): void {
+export function printPurchaseOrder(po: PurchaseOrder, settings?: BusinessSettings | null): void {
   const w = window.open("", "_blank", "width=900,height=720");
   if (!w) return;
   const esc = (s: string) =>
@@ -294,6 +301,13 @@ export function printPurchaseOrder(po: PurchaseOrder): void {
       .replace(/&/g, "&amp;")
       .replace(/</g, "&lt;")
       .replace(/>/g, "&gt;");
+  const sym = settings?.currency_symbol || "$";
+  const taxRate = settings?.default_tax_rate || 0;
+  const taxName = settings?.tax_name || "VAT";
+  const companyName = settings?.company_name || "ENIVAC ERP";
+  const taxAmt = po.total_cost * (taxRate / 100);
+  const grandTotal = po.total_cost + taxAmt;
+  const fmt = (n: number) => `${sym}${n.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
   const barcode = generateCode128Svg(po.po_number, 38, 1.5);
   const created = po.created_at ? po.created_at.slice(0, 10) : "";
   const expected = po.expected_date ? po.expected_date.slice(0, 10) : "TBD";
@@ -306,8 +320,8 @@ export function printPurchaseOrder(po: PurchaseOrder): void {
         <td style="font-family:monospace;font-weight:600">${esc(it.product_sku)}</td>
         <td>${esc(it.product_name)}</td>
         <td style="text-align:right">${it.quantity}</td>
-        <td style="text-align:right">$${it.unit_cost.toFixed(2)}</td>
-        <td style="text-align:right;font-weight:600">$${it.line_total.toFixed(2)}</td>
+        <td style="text-align:right">${fmt(it.unit_cost)}</td>
+        <td style="text-align:right;font-weight:600">${fmt(it.line_total)}</td>
       </tr>`
     )
     .join("");
@@ -316,7 +330,7 @@ export function printPurchaseOrder(po: PurchaseOrder): void {
 <html>
 <head>
   <meta charset="utf-8" />
-  <title>${esc(po.po_number)} — Enivac ERP Purchase Order</title>
+  <title>${esc(po.po_number)} — ${esc(companyName)} Purchase Order</title>
   <style>
     body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; color: #0f172a; margin: 32px; }
     .header { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2px solid #0f172a; padding-bottom: 16px; }
@@ -332,7 +346,9 @@ export function printPurchaseOrder(po: PurchaseOrder): void {
     th { background: #f8fafc; border-bottom: 2px solid #cbd5e1; text-align: left; padding: 9px 10px; font-size: 11px; text-transform: uppercase; color: #475569; }
     td { border-bottom: 1px solid #e2e8f0; padding: 9px 10px; }
     .totals { margin-top: 18px; display: flex; justify-content: flex-end; }
-    .total-box { width: 260px; border-top: 2px solid #0f172a; padding-top: 10px; display: flex; justify-content: space-between; font-size: 16px; font-weight: 800; }
+    .totals-stack { width: 280px; font-size: 13px; }
+    .trow { display: flex; justify-content: space-between; padding: 4px 0; color: #475569; }
+    .total-box { border-top: 2px solid #0f172a; margin-top: 6px; padding-top: 10px; display: flex; justify-content: space-between; font-size: 16px; font-weight: 800; color: #0f172a; }
     .notes { margin-top: 24px; padding: 12px; background: #f8fafc; border-radius: 8px; font-size: 12px; color: #334155; }
     .footer { margin-top: 40px; font-size: 11px; color: #64748b; display: flex; justify-content: space-between; border-top: 1px solid #e2e8f0; padding-top: 10px; }
     @media print { body { margin: 14mm; } }
@@ -341,7 +357,7 @@ export function printPurchaseOrder(po: PurchaseOrder): void {
 <body>
   <div class="header">
     <div>
-      <div style="display:flex;align-items:center;gap:10px">${PRINT_LOGO_SVG}<div><div class="brand">ENIVAC ERP</div><div class="sub">Purchase Order Document</div></div></div>
+      <div style="display:flex;align-items:center;gap:10px">${PRINT_LOGO_SVG}<div><div class="brand">${esc(companyName)}</div><div class="sub">Purchase Order Document</div></div></div>
       <div style="width:180px;margin-top:8px">${barcode}</div>
     </div>
     <div class="po-meta">
@@ -378,16 +394,17 @@ export function printPurchaseOrder(po: PurchaseOrder): void {
   </table>
 
   <div class="totals">
-    <div class="total-box">
-      <span>Grand Total</span>
-      <span>$${po.total_cost.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
+    <div class="totals-stack">
+      <div class="trow"><span>Subtotal</span><span>${fmt(po.total_cost)}</span></div>
+      ${taxRate > 0 ? `<div class="trow"><span>${esc(taxName)} (${taxRate}%)</span><span>${fmt(taxAmt)}</span></div>` : ""}
+      <div class="total-box"><span>Grand Total</span><span>${fmt(grandTotal)}</span></div>
     </div>
   </div>
 
   ${po.notes ? `<div class="notes"><strong>Notes:</strong> ${esc(po.notes)}</div>` : ""}
 
   <div class="footer">
-    <span>Generated by Enivac ERP</span>
+    <span>Generated by ${esc(companyName)}</span>
     <span>Authorized Signature: ____________________________</span>
   </div>
   <script>window.onload = () => { window.print(); };</script>
@@ -399,7 +416,7 @@ export function printPurchaseOrder(po: PurchaseOrder): void {
 // ============================================================
 // 5. Printable Customer Sales Invoice (PDF / Print)
 // ============================================================
-export function printSalesInvoice(so: SalesOrder): void {
+export function printSalesInvoice(so: SalesOrder, settings?: BusinessSettings | null): void {
   const w = window.open("", "_blank", "width=900,height=720");
   if (!w) return;
   const esc = (s: string) =>
@@ -407,6 +424,13 @@ export function printSalesInvoice(so: SalesOrder): void {
       .replace(/&/g, "&amp;")
       .replace(/</g, "&lt;")
       .replace(/>/g, "&gt;");
+  const sym = settings?.currency_symbol || "$";
+  const taxRate = settings?.default_tax_rate || 0;
+  const taxName = settings?.tax_name || "VAT";
+  const companyName = settings?.company_name || "ENIVAC ERP";
+  const taxAmt = so.total_amount * (taxRate / 100);
+  const grandTotal = so.total_amount + taxAmt;
+  const fmt = (n: number) => `${sym}${n.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
   const barcode = generateCode128Svg(so.so_number, 38, 1.5);
   const issued = so.created_at ? so.created_at.slice(0, 10) : "";
   const due = so.due_date ? so.due_date.slice(0, 10) : "Upon Receipt";
@@ -419,8 +443,8 @@ export function printSalesInvoice(so: SalesOrder): void {
         <td style="font-family:monospace;font-weight:600">${esc(it.product_sku)}</td>
         <td>${esc(it.product_name)}</td>
         <td style="text-align:right">${it.quantity}</td>
-        <td style="text-align:right">$${it.unit_price.toFixed(2)}</td>
-        <td style="text-align:right;font-weight:600">$${it.line_total.toFixed(2)}</td>
+        <td style="text-align:right">${fmt(it.unit_price)}</td>
+        <td style="text-align:right;font-weight:600">${fmt(it.line_total)}</td>
       </tr>`
     )
     .join("");
@@ -429,7 +453,7 @@ export function printSalesInvoice(so: SalesOrder): void {
 <html>
 <head>
   <meta charset="utf-8" />
-  <title>Invoice ${esc(so.so_number)} — Enivac ERP</title>
+  <title>Invoice ${esc(so.so_number)} — ${esc(companyName)}</title>
   <style>
     body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; color: #0f172a; margin: 32px; }
     .header { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2px solid #0f172a; padding-bottom: 16px; }
@@ -445,7 +469,9 @@ export function printSalesInvoice(so: SalesOrder): void {
     th { background: #f8fafc; border-bottom: 2px solid #cbd5e1; text-align: left; padding: 9px 10px; font-size: 11px; text-transform: uppercase; color: #475569; }
     td { border-bottom: 1px solid #e2e8f0; padding: 9px 10px; }
     .totals { margin-top: 18px; display: flex; justify-content: flex-end; }
-    .total-box { width: 280px; border-top: 2px solid #0f172a; padding-top: 10px; display: flex; justify-content: space-between; font-size: 17px; font-weight: 800; }
+    .totals-stack { width: 280px; font-size: 13px; }
+    .trow { display: flex; justify-content: space-between; padding: 4px 0; color: #475569; }
+    .total-box { border-top: 2px solid #0f172a; margin-top: 6px; padding-top: 10px; display: flex; justify-content: space-between; font-size: 17px; font-weight: 800; color: #0f172a; }
     .notes { margin-top: 24px; padding: 12px; background: #f8fafc; border-radius: 8px; font-size: 12px; color: #334155; }
     .footer { margin-top: 40px; font-size: 11px; color: #64748b; display: flex; justify-content: space-between; border-top: 1px solid #e2e8f0; padding-top: 10px; }
     @media print { body { margin: 14mm; } }
@@ -454,7 +480,7 @@ export function printSalesInvoice(so: SalesOrder): void {
 <body>
   <div class="header">
     <div>
-      <div style="display:flex;align-items:center;gap:10px">${PRINT_LOGO_SVG}<div><div class="brand">ENIVAC ERP</div><div class="sub">Sales Invoice & Dispatch Slip</div></div></div>
+      <div style="display:flex;align-items:center;gap:10px">${PRINT_LOGO_SVG}<div><div class="brand">${esc(companyName)}</div><div class="sub">Sales Invoice & Dispatch Slip</div></div></div>
       <div style="width:180px;margin-top:8px">${barcode}</div>
     </div>
     <div class="meta">
@@ -494,18 +520,332 @@ export function printSalesInvoice(so: SalesOrder): void {
   </table>
 
   <div class="totals">
-    <div class="total-box">
-      <span>Total Due</span>
-      <span>$${so.total_amount.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
+    <div class="totals-stack">
+      <div class="trow"><span>Subtotal</span><span>${fmt(so.total_amount)}</span></div>
+      ${taxRate > 0 ? `<div class="trow"><span>${esc(taxName)} (${taxRate}%)</span><span>${fmt(taxAmt)}</span></div>` : ""}
+      <div class="total-box"><span>Total Due</span><span>${fmt(grandTotal)}</span></div>
     </div>
   </div>
 
   ${so.notes ? `<div class="notes"><strong>Notes:</strong> ${esc(so.notes)}</div>` : ""}
 
   <div class="footer">
-    <span>Thank you for your business — Enivac ERP</span>
+    <span>Thank you for your business — ${esc(companyName)}</span>
     <span>Received By: ____________________________</span>
   </div>
+  <script>window.onload = () => { window.print(); };</script>
+</body>
+</html>`);
+  w.document.close();
+}
+
+// ============================================================
+// 6. Printable Warehouse Pick & Pack List (Sorted by Bin)
+// ============================================================
+export function printPickList(pickList: PickListResponse, settings?: BusinessSettings | null): void {
+  const w = window.open("", "_blank", "width=900,height=720");
+  if (!w) return;
+  const esc = (s: string) =>
+    String(s || "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;");
+  const companyName = settings?.company_name || "ENIVAC ERP";
+  const barcode = generateCode128Svg(pickList.so_number, 38, 1.5);
+
+  const rowsHtml = pickList.items
+    .map(
+      (it, idx) => `
+      <tr>
+        <td style="text-align:center;font-size:18px">☐</td>
+        <td><span class="bin">${esc(it.bin_location)}</span></td>
+        <td style="font-family:monospace;font-weight:700">${esc(it.sku)}</td>
+        <td>
+          <div style="font-weight:600">${esc(it.product_name)}</div>
+          ${it.fefo_lot ? `<div style="font-size:11px;color:#b45309">FEFO Lot: <strong>${esc(it.fefo_lot)}</strong>${it.fefo_expiry ? ` (Exp: ${esc(it.fefo_expiry)})` : ""}</div>` : ""}
+        </td>
+        <td style="text-align:right;font-size:16px;font-weight:800">${it.pick_qty}</td>
+        <td style="text-align:right;color:#64748b">${it.on_hand_qty}</td>
+        <td style="text-align:center;color:#94a3b8">____ / ${it.pick_qty}</td>
+      </tr>`
+    )
+    .join("");
+
+  w.document.write(`<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>Pick List ${esc(pickList.so_number)} — ${esc(companyName)}</title>
+  <style>
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; color: #0f172a; margin: 28px; }
+    .header { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2px solid #0f172a; padding-bottom: 14px; }
+    .brand { font-size: 20px; font-weight: 800; }
+    .sub { font-size: 12px; color: #475569; margin-top: 2px; }
+    .bin { display: inline-block; background: #e0e7ff; color: #3730a3; border: 1px solid #a5b4fc; border-radius: 6px; padding: 3px 9px; font-family: monospace; font-weight: 800; font-size: 13px; }
+    table { width: 100%; border-collapse: collapse; margin-top: 20px; font-size: 13px; }
+    th { background: #f8fafc; border-bottom: 2px solid #cbd5e1; text-align: left; padding: 9px 10px; font-size: 11px; text-transform: uppercase; color: #475569; }
+    td { border-bottom: 1px solid #e2e8f0; padding: 10px; vertical-align: middle; }
+    .summary { margin-top: 16px; display: flex; justify-content: space-between; font-size: 13px; font-weight: 700; background: #f8fafc; padding: 10px 14px; border-radius: 8px; }
+    .signoff { margin-top: 36px; display: grid; grid-template-columns: 1fr 1fr; gap: 24px; font-size: 12px; color: #475569; }
+    @media print { body { margin: 12mm; } }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <div>
+      <div style="display:flex;align-items:center;gap:10px">${PRINT_LOGO_SVG}<div><div class="brand">WAREHOUSE PICK & PACK LIST</div><div class="sub">Sorted by Bin Location (A → Z) for single-pass picking</div></div></div>
+      <div style="width:180px;margin-top:8px">${barcode}</div>
+    </div>
+    <div style="text-align:right">
+      <div style="font-size:20px;font-weight:800;font-family:monospace">${esc(pickList.so_number)}</div>
+      <div class="sub">Warehouse: <strong>${esc(pickList.warehouse_code)} — ${esc(pickList.warehouse_name)}</strong></div>
+      <div class="sub">Customer: <strong>${esc(pickList.customer_name)}</strong></div>
+      ${pickList.due_date ? `<div class="sub">Due: <strong>${esc(pickList.due_date)}</strong></div>` : ""}
+    </div>
+  </div>
+
+  <table>
+    <thead>
+      <tr>
+        <th style="width:40px;text-align:center">Done</th>
+        <th>Bin Location</th>
+        <th>SKU</th>
+        <th>Item / FEFO Lot</th>
+        <th style="text-align:right">Pick Qty</th>
+        <th style="text-align:right">In Bin</th>
+        <th style="text-align:center">Picked</th>
+      </tr>
+    </thead>
+    <tbody>${rowsHtml}</tbody>
+  </table>
+
+  <div class="summary">
+    <span>Total Lines: ${pickList.items.length}</span>
+    <span>Total Units to Pick: ${pickList.total_units}</span>
+  </div>
+
+  <div class="signoff">
+    <div>Picked By: _________________________ Date/Time: __________</div>
+    <div>Packed & Verified By: ___________________ Boxes: ______</div>
+  </div>
+  <script>window.onload = () => { window.print(); };</script>
+</body>
+</html>`);
+  w.document.close();
+}
+
+// ============================================================
+// 7. Printable RMA Credit Note (PDF / Print)
+// ============================================================
+export function printCreditNote(rma: ReturnOrderItem, settings?: BusinessSettings | null): void {
+  const w = window.open("", "_blank", "width=820,height=640");
+  if (!w) return;
+  const esc = (s: string) =>
+    String(s || "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;");
+  const sym = settings?.currency_symbol || "$";
+  const taxRate = settings?.default_tax_rate || 0;
+  const taxName = settings?.tax_name || "VAT";
+  const companyName = settings?.company_name || "ENIVAC ERP";
+  const taxAmt = rma.credit_amount * (taxRate / 100);
+  const totalCredit = rma.credit_amount + taxAmt;
+  const fmt = (n: number) => `${sym}${n.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  const barcode = generateCode128Svg(rma.rma_number, 36, 1.5);
+
+  w.document.write(`<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>Credit Note ${esc(rma.rma_number)} — ${esc(companyName)}</title>
+  <style>
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; color: #0f172a; margin: 32px; }
+    .header { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2px solid #0f172a; padding-bottom: 14px; }
+    .brand { font-size: 20px; font-weight: 800; }
+    .sub { font-size: 12px; color: #475569; margin-top: 2px; }
+    .badge { display: inline-block; padding: 3px 10px; border-radius: 6px; font-size: 11px; font-weight: 700; background: #fef2f2; color: #991b1b; border: 1px solid #fecaca; margin-top: 4px; }
+    table { width: 100%; border-collapse: collapse; margin-top: 22px; font-size: 13px; }
+    th { background: #f8fafc; border-bottom: 2px solid #cbd5e1; text-align: left; padding: 9px 10px; font-size: 11px; text-transform: uppercase; color: #475569; }
+    td { border-bottom: 1px solid #e2e8f0; padding: 10px; }
+    .totals { margin-top: 18px; display: flex; justify-content: flex-end; }
+    .totals-stack { width: 260px; font-size: 13px; }
+    .trow { display: flex; justify-content: space-between; padding: 4px 0; color: #475569; }
+    .total-box { border-top: 2px solid #0f172a; margin-top: 6px; padding-top: 10px; display: flex; justify-content: space-between; font-size: 16px; font-weight: 800; color: #0f172a; }
+    @media print { body { margin: 14mm; } }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <div>
+      <div style="display:flex;align-items:center;gap:10px">${PRINT_LOGO_SVG}<div><div class="brand">${esc(companyName)}</div><div class="sub">${rma.return_type === "CUSTOMER" ? "Customer Credit Note (RMA)" : "Supplier Debit / Return Note (RMA)"}</div></div></div>
+      <div style="width:180px;margin-top:8px">${barcode}</div>
+    </div>
+    <div style="text-align:right">
+      <div style="font-size:20px;font-weight:800;font-family:monospace">${esc(rma.rma_number)}</div>
+      <div class="badge">${esc(rma.disposition)}</div>
+      <div class="sub" style="margin-top:6px">Date: <strong>${esc(rma.created_at.slice(0, 10))}</strong></div>
+      ${rma.reference ? `<div class="sub">Ref: <strong>${esc(rma.reference)}</strong></div>` : ""}
+    </div>
+  </div>
+
+  <div style="margin-top:18px;font-size:13px">
+    <div><strong>${rma.return_type === "CUSTOMER" ? "Customer" : "Supplier"}:</strong> ${esc(rma.party_name)}</div>
+    <div class="sub">Warehouse: ${esc(rma.warehouse_name)} (${esc(rma.warehouse_code)}) • Processed by: ${esc(rma.performed_by)}</div>
+    ${rma.reason ? `<div class="sub">Reason: ${esc(rma.reason)}</div>` : ""}
+  </div>
+
+  <table>
+    <thead>
+      <tr>
+        <th>SKU</th>
+        <th>Item</th>
+        <th>Disposition</th>
+        <th style="text-align:right">Qty</th>
+        <th style="text-align:right">Unit Amount</th>
+        <th style="text-align:right">Credit</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td style="font-family:monospace;font-weight:700">${esc(rma.product_sku)}</td>
+        <td>${esc(rma.product_name)}</td>
+        <td><strong>${esc(rma.disposition)}</strong></td>
+        <td style="text-align:right">${rma.quantity}</td>
+        <td style="text-align:right">${fmt(rma.unit_amount)}</td>
+        <td style="text-align:right;font-weight:700">${fmt(rma.credit_amount)}</td>
+      </tr>
+    </tbody>
+  </table>
+
+  <div class="totals">
+    <div class="totals-stack">
+      <div class="trow"><span>Subtotal Credit</span><span>${fmt(rma.credit_amount)}</span></div>
+      ${taxRate > 0 ? `<div class="trow"><span>${esc(taxName)} (${taxRate}%)</span><span>${fmt(taxAmt)}</span></div>` : ""}
+      <div class="total-box"><span>Total Credit</span><span>${fmt(totalCredit)}</span></div>
+    </div>
+  </div>
+
+  <script>window.onload = () => { window.print(); };</script>
+</body>
+</html>`);
+  w.document.close();
+}
+
+// ============================================================
+// 8. Printable 1-Page Executive Summary Digest (Daily / Weekly)
+// ============================================================
+export function printExecutiveDigest(
+  digest: ExecutiveSummaryResponse,
+  settings?: BusinessSettings | null
+): void {
+  const w = window.open("", "_blank", "width=920,height=740");
+  if (!w) return;
+  const esc = (s: string) =>
+    String(s || "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;");
+  const sym = settings?.currency_symbol || "$";
+  const company = settings?.company_name || "ENIVAC ERP";
+  const fmt = (n: number) => `${sym}${n.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  const k = digest.kpis;
+
+  const moversRows = digest.top_movers
+    .map(
+      (m, i) => `
+      <tr>
+        <td>${i + 1}</td>
+        <td style="font-family:monospace;font-weight:700">${esc(m.sku)}</td>
+        <td>${esc(m.product_name)}</td>
+        <td style="text-align:right;font-weight:700">${m.units_sold}</td>
+        <td style="text-align:right">${fmt(m.revenue)}</td>
+        <td style="text-align:right;color:#047857;font-weight:700">${fmt(m.net_profit)}</td>
+      </tr>`
+    )
+    .join("");
+
+  const lowRows = digest.low_stock_warnings
+    .map(
+      (r) => `
+      <tr>
+        <td style="font-family:monospace;font-weight:700">${esc(r.sku)}</td>
+        <td>${esc(r.product_name)}</td>
+        <td style="text-align:right">${r.current_stock}</td>
+        <td style="text-align:right;font-weight:700;color:#b91c1c">${r.days_until_stockout > 365 ? "365+" : `${r.days_until_stockout}d`}</td>
+        <td><span class="pill ${r.risk_level === "CRITICAL" ? "crit" : "warn"}">${esc(r.risk_level)}</span></td>
+      </tr>`
+    )
+    .join("");
+
+  const poRows = digest.pending_deliveries
+    .map(
+      (d) => `
+      <tr>
+        <td style="font-family:monospace;font-weight:700">${esc(d.po_number)}</td>
+        <td>${esc(d.supplier_name)}</td>
+        <td>${esc(d.warehouse_name)}</td>
+        <td>${esc(d.expected_date)}${d.overdue ? ' <strong style="color:#b91c1c">(OVERDUE)</strong>' : ""}</td>
+        <td style="text-align:right;font-weight:700">${fmt(d.total_cost)}</td>
+      </tr>`
+    )
+    .join("");
+
+  w.document.write(`<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>${esc(digest.period_label)} — ${esc(company)}</title>
+  <style>
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; color: #0f172a; margin: 24px; font-size: 12px; }
+    .header { display: flex; justify-content: space-between; align-items: center; border-bottom: 2px solid #0f172a; padding-bottom: 12px; }
+    .brand { font-size: 18px; font-weight: 800; }
+    .sub { font-size: 11px; color: #475569; }
+    .kpis { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-top: 14px; }
+    .kpi { border: 1px solid #cbd5e1; border-radius: 8px; padding: 10px; background: #f8fafc; }
+    .kpi-l { font-size: 10px; text-transform: uppercase; color: #64748b; font-weight: 700; }
+    .kpi-v { font-size: 17px; font-weight: 800; margin-top: 4px; }
+    h3 { margin: 18px 0 6px; font-size: 12px; text-transform: uppercase; letter-spacing: 0.4px; color: #334155; }
+    table { width: 100%; border-collapse: collapse; font-size: 11.5px; }
+    th { background: #f1f5f9; border-bottom: 1.5px solid #cbd5e1; text-align: left; padding: 6px 8px; font-size: 10px; text-transform: uppercase; color: #475569; }
+    td { border-bottom: 1px solid #e2e8f0; padding: 6px 8px; }
+    .pill { padding: 2px 6px; border-radius: 4px; font-size: 9px; font-weight: 800; }
+    .crit { background: #fee2e2; color: #991b1b; }
+    .warn { background: #fef3c7; color: #92400e; }
+    @media print { body { margin: 10mm; } }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <div style="display:flex;align-items:center;gap:10px">
+      ${PRINT_LOGO_SVG}
+      <div>
+        <div class="brand">${esc(company)} — ${esc(digest.period_label)}</div>
+        <div class="sub">Generated ${esc(digest.generated_at.slice(0, 16).replace("T", " "))} UTC</div>
+      </div>
+    </div>
+    <div class="sub" style="text-align:right">
+      <div>High Anomalies (30d): <strong>${k.high_anomalies_30d}</strong></div>
+      <div>Expiring Lots (30d): <strong>${k.expiring_lots_30d}</strong></div>
+    </div>
+  </div>
+
+  <div class="kpis">
+    <div class="kpi"><div class="kpi-l">Sales Revenue</div><div class="kpi-v">${fmt(k.revenue)}</div></div>
+    <div class="kpi"><div class="kpi-l">Net Profit (${k.margin_pct}%)</div><div class="kpi-v" style="color:#047857">${fmt(k.net_profit)}</div></div>
+    <div class="kpi"><div class="kpi-l">Units Dispatched</div><div class="kpi-v">${k.units_sold.toLocaleString()}</div></div>
+    <div class="kpi"><div class="kpi-l">Critical Stockouts</div><div class="kpi-v" style="color:#b91c1c">${k.critical_stockouts}</div></div>
+  </div>
+
+  <h3>Top 5 Movers</h3>
+  ${moversRows ? `<table><thead><tr><th>#</th><th>SKU</th><th>Product</th><th style="text-align:right">Units</th><th style="text-align:right">Revenue</th><th style="text-align:right">Net Profit</th></tr></thead><tbody>${moversRows}</tbody></table>` : '<div class="sub">No outbound sales recorded in this period.</div>'}
+
+  <h3>Low-Stock & Reorder Warnings</h3>
+  ${lowRows ? `<table><thead><tr><th>SKU</th><th>Product</th><th style="text-align:right">Stock</th><th style="text-align:right">Days Left</th><th>Risk</th></tr></thead><tbody>${lowRows}</tbody></table>` : '<div class="sub">All tracked SKUs are healthy.</div>'}
+
+  <h3>Pending Inbound Deliveries (${digest.pending_deliveries.length})</h3>
+  ${poRows ? `<table><thead><tr><th>PO #</th><th>Supplier</th><th>Warehouse</th><th>Expected Date</th><th style="text-align:right">Total</th></tr></thead><tbody>${poRows}</tbody></table>` : '<div class="sub">No pending purchase orders.</div>'}
+
   <script>window.onload = () => { window.print(); };</script>
 </body>
 </html>`);

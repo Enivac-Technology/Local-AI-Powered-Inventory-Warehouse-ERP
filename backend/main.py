@@ -30,6 +30,11 @@ from models import (
     AuditLog,
     AlertConfig,
     AlertAck,
+    ReturnOrder,
+    ProductBundle,
+    ProductBundleItem,
+    BusinessSettings,
+    StoreIntegration,
 )
 from schemas import (
     WarehouseCreate,
@@ -75,6 +80,16 @@ from schemas import (
     AuditLogOut,
     AlertConfigUpdate,
     AlertConfigOut,
+    ReturnCreate,
+    ReturnOut,
+    BundleCreate,
+    BundleSellRequest,
+    BundleItemOut,
+    BundleOut,
+    BusinessSettingsUpdate,
+    BusinessSettingsOut,
+    StoreIntegrationCreate,
+    StoreIntegrationOut,
 )
 from auth import (
     ROLES,
@@ -108,6 +123,17 @@ from import_export import (
     rows_to_csv_bytes,
 )
 from seed import seed_demo_data, seed_daily_demo_data
+from insights import (
+    compute_profitability,
+    compute_executive_summary,
+    compute_supplier_price_history,
+)
+from integrations import (
+    build_full_backup_zip,
+    get_backup_summary,
+    pull_store_orders,
+    push_stock_to_store,
+)
 
 
 def _utcnow() -> datetime:
@@ -2269,3 +2295,674 @@ def dispatch_alerts(
     )
     db.commit()
     return delivery
+
+
+# ==============================================================================
+# EVERYDAY OPERATIONS: RETURNS (RMA), PICK LISTS, BUNDLES/KITS, CURRENCY & TAX
+# ==============================================================================
+
+_CURRENCY_SYMBOLS = {
+    "USD": "$",
+    "LKR": "Rs ",
+    "EUR": "€",
+    "GBP": "£",
+    "INR": "₹",
+    "AUD": "A$",
+    "CAD": "C$",
+    "JPY": "¥",
+}
+
+
+def _get_or_create_settings(db: Session) -> BusinessSettings:
+    s = db.query(BusinessSettings).first()
+    if not s:
+        s = BusinessSettings(
+            company_name="Enivac ERP",
+            currency_code="USD",
+            currency_symbol="$",
+            tax_name="VAT",
+            default_tax_rate=0.0,
+        )
+        db.add(s)
+        db.commit()
+        db.refresh(s)
+    return s
+
+
+@app.get("/api/settings", response_model=BusinessSettingsOut)
+def get_business_settings(db: Session = Depends(get_db)):
+    return _get_or_create_settings(db)
+
+
+@app.put("/api/settings", response_model=BusinessSettingsOut)
+def update_business_settings(
+    payload: BusinessSettingsUpdate,
+    db: Session = Depends(get_db),
+    current_user: Optional[User] = Depends(require_roles("ADMIN")),
+):
+    s = _get_or_create_settings(db)
+    updates = payload.model_dump(exclude_unset=True)
+    if "currency_code" in updates and updates["currency_code"]:
+        code = updates["currency_code"].strip().upper()
+        s.currency_code = code
+        if not updates.get("currency_symbol"):
+            s.currency_symbol = _CURRENCY_SYMBOLS.get(code, code + " ")
+    if "currency_symbol" in updates and updates["currency_symbol"]:
+        s.currency_symbol = updates["currency_symbol"]
+    if "company_name" in updates and updates["company_name"]:
+        s.company_name = updates["company_name"].strip()
+    if "tax_name" in updates and updates["tax_name"] is not None:
+        s.tax_name = updates["tax_name"].strip() or "Tax"
+    if "default_tax_rate" in updates and updates["default_tax_rate"] is not None:
+        s.default_tax_rate = round(float(updates["default_tax_rate"]), 2)
+
+    _record_audit(
+        db,
+        current_user,
+        action="SETTINGS_UPDATED",
+        entity_type="settings",
+        entity_id=str(s.id),
+        summary=f"Updated currency to {s.currency_code} ({s.currency_symbol}) and {s.tax_name} to {s.default_tax_rate}%",
+    )
+    db.commit()
+    db.refresh(s)
+    return s
+
+
+# --- Pick & Pack List (Bin-Sorted Warehouse Checklist) ---
+@app.get("/api/sales-orders/{so_id}/pick-list")
+def get_sales_order_pick_list(so_id: int, db: Session = Depends(get_db)):
+    so = db.query(SalesOrder).filter(SalesOrder.id == so_id).first()
+    if not so:
+        raise HTTPException(status_code=404, detail="Sales order not found")
+
+    pick_items = []
+    for it in so.items:
+        lvl = (
+            db.query(InventoryLevel)
+            .filter(InventoryLevel.product_id == it.product_id, InventoryLevel.warehouse_id == so.warehouse_id)
+            .first()
+        )
+        bin_loc = (lvl.bin_location if lvl and lvl.bin_location else "UNASSIGNED").upper()
+        on_hand = lvl.quantity_on_hand if lvl else 0
+
+        # Suggest earliest-expiring FEFO batch if tracked
+        batches = (
+            db.query(InventoryBatch)
+            .filter(
+                InventoryBatch.product_id == it.product_id,
+                InventoryBatch.warehouse_id == so.warehouse_id,
+                InventoryBatch.quantity > 0,
+            )
+            .all()
+        )
+        batches.sort(key=lambda b: (b.expiry_date is None, b.expiry_date or datetime.max, b.received_at))
+        fefo_lot = batches[0].lot_number if batches else None
+        fefo_expiry = batches[0].expiry_date.strftime("%Y-%m-%d") if (batches and batches[0].expiry_date) else None
+
+        pick_items.append(
+            {
+                "product_id": it.product_id,
+                "sku": it.product.sku if it.product else "",
+                "product_name": it.product.name if it.product else "",
+                "bin_location": bin_loc,
+                "pick_qty": it.quantity,
+                "on_hand_qty": on_hand,
+                "fefo_lot": fefo_lot,
+                "fefo_expiry": fefo_expiry,
+            }
+        )
+
+    # Sort by bin_location ASC so staff walk A-01 -> B-04 -> C-02 in one straight pass
+    pick_items.sort(key=lambda x: (x["bin_location"], x["sku"]))
+    return {
+        "so_id": so.id,
+        "so_number": so.so_number,
+        "status": so.status,
+        "customer_name": so.customer.name if so.customer else "",
+        "warehouse_code": so.warehouse.code if so.warehouse else "",
+        "warehouse_name": so.warehouse.name if so.warehouse else "",
+        "due_date": so.due_date.strftime("%Y-%m-%d") if so.due_date else None,
+        "total_units": sum(x["pick_qty"] for x in pick_items),
+        "items": pick_items,
+    }
+
+
+# --- Returns & Damaged Goods (RMA) ---
+def _serialize_rma(r: ReturnOrder) -> ReturnOut:
+    return ReturnOut(
+        id=r.id,
+        rma_number=r.rma_number,
+        return_type=r.return_type,
+        party_name=r.party_name,
+        product_id=r.product_id,
+        product_sku=r.product.sku if r.product else "",
+        product_name=r.product.name if r.product else "",
+        warehouse_id=r.warehouse_id,
+        warehouse_name=r.warehouse.name if r.warehouse else "",
+        warehouse_code=r.warehouse.code if r.warehouse else "",
+        quantity=r.quantity,
+        unit_amount=r.unit_amount,
+        credit_amount=r.credit_amount,
+        disposition=r.disposition,
+        reason=r.reason or "",
+        reference=r.reference or "",
+        status=r.status,
+        performed_by=r.performed_by or "System",
+        created_at=r.created_at,
+    )
+
+
+@app.get("/api/returns")
+def list_returns(db: Session = Depends(get_db)):
+    rows = db.query(ReturnOrder).order_by(ReturnOrder.created_at.desc()).all()
+    items = [_serialize_rma(r) for r in rows]
+    return {
+        "summary": {
+            "total_rmas": len(items),
+            "restocked_units": sum(r.quantity for r in items if r.disposition == "RESTOCK" and r.return_type == "CUSTOMER"),
+            "damaged_units": sum(r.quantity for r in items if r.disposition == "DAMAGED"),
+            "total_credits_issued": round(sum(r.credit_amount for r in items), 2),
+        },
+        "items": items,
+    }
+
+
+@app.post("/api/returns", response_model=ReturnOut, status_code=201)
+def create_return(
+    payload: ReturnCreate,
+    db: Session = Depends(get_db),
+    current_user: Optional[User] = Depends(require_roles("ADMIN", "WAREHOUSE_MANAGER", "PROCUREMENT")),
+):
+    current_user = _resolve_user(current_user)
+    actor = current_user.username if current_user else "System"
+
+    prod = db.query(Product).filter(Product.id == payload.product_id).first()
+    if not prod:
+        raise HTTPException(status_code=404, detail="Product not found")
+    wh = db.query(Warehouse).filter(Warehouse.id == payload.warehouse_id).first()
+    if not wh:
+        raise HTTPException(status_code=404, detail="Warehouse not found")
+
+    rtype = payload.return_type.strip().upper()
+    if rtype not in ("CUSTOMER", "SUPPLIER"):
+        raise HTTPException(status_code=400, detail="return_type must be CUSTOMER or SUPPLIER")
+    disp = payload.disposition.strip().upper()
+    if disp not in ("RESTOCK", "DAMAGED"):
+        raise HTTPException(status_code=400, detail="disposition must be RESTOCK or DAMAGED")
+
+    unit_amt = payload.unit_amount if payload.unit_amount is not None else (
+        prod.selling_price if rtype == "CUSTOMER" else prod.unit_cost
+    )
+    credit_amt = round(unit_amt * payload.quantity, 2)
+
+    count = db.query(ReturnOrder).count() + 1
+    rma_num = f"RMA-{_utcnow().strftime('%Y%m%d')}-{count:03d}"
+    while db.query(ReturnOrder).filter(ReturnOrder.rma_number == rma_num).first():
+        count += 1
+        rma_num = f"RMA-{_utcnow().strftime('%Y%m%d')}-{count:03d}"
+
+    lvl = _get_or_create_level(db, prod.id, wh.id)
+
+    if rtype == "CUSTOMER":
+        if disp == "RESTOCK":
+            lvl.quantity_on_hand += payload.quantity
+            db.add(
+                StockMovement(
+                    product_id=prod.id,
+                    warehouse_id=wh.id,
+                    movement_type="IN",
+                    quantity=payload.quantity,
+                    unit_price=unit_amt,
+                    reference=rma_num,
+                    notes=f"Customer return restocked ({payload.party_name}): {payload.reason}".strip(),
+                    performed_by=actor,
+                )
+            )
+        else:
+            # Damaged customer return: credit issued, item written off (not added to sellable stock)
+            db.add(
+                StockMovement(
+                    product_id=prod.id,
+                    warehouse_id=wh.id,
+                    movement_type="ADJUSTMENT",
+                    quantity=0,
+                    unit_price=prod.unit_cost,
+                    reference=rma_num,
+                    notes=f"Customer return written off as DAMAGED ({payload.party_name}): {payload.reason}".strip(),
+                    performed_by=actor,
+                )
+            )
+    else:
+        # SUPPLIER return: deduct stock sent back to supplier
+        if lvl.quantity_on_hand < payload.quantity:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Insufficient stock in {wh.name} ({lvl.quantity_on_hand} available) for supplier return",
+            )
+        lvl.quantity_on_hand -= payload.quantity
+        db.add(
+            StockMovement(
+                product_id=prod.id,
+                warehouse_id=wh.id,
+                movement_type="ADJUSTMENT",
+                quantity=-payload.quantity,
+                unit_price=unit_amt,
+                reference=rma_num,
+                notes=f"Supplier return ({disp}) to {payload.party_name}: {payload.reason}".strip(),
+                performed_by=actor,
+            )
+        )
+
+    rma = ReturnOrder(
+        rma_number=rma_num,
+        return_type=rtype,
+        party_name=payload.party_name.strip(),
+        product_id=prod.id,
+        warehouse_id=wh.id,
+        quantity=payload.quantity,
+        unit_amount=round(unit_amt, 2),
+        credit_amount=credit_amt,
+        disposition=disp,
+        reason=payload.reason.strip(),
+        reference=payload.reference.strip(),
+        status="COMPLETED",
+        performed_by=actor,
+    )
+    db.add(rma)
+    _record_audit(
+        db,
+        current_user,
+        action="RMA_CREATED",
+        entity_type="return",
+        entity_id=rma_num,
+        summary=f"{rtype} RMA {rma_num}: {payload.quantity}× {prod.sku} ({disp}, credit ${credit_amt:,.2f})",
+    )
+    db.commit()
+    db.refresh(rma)
+    return _serialize_rma(rma)
+
+
+# --- Product Bundles / Kits ---
+def _serialize_bundle(b: ProductBundle) -> BundleOut:
+    items_out = []
+    comp_cost = 0.0
+    sep_retail = 0.0
+    buildable: Optional[int] = None
+
+    for it in b.items:
+        p = it.product
+        stock = sum(max(0, l.quantity_on_hand - l.reserved_qty) for l in p.inventory_levels) if p else 0
+        possible = stock // max(1, it.quantity)
+        buildable = possible if buildable is None else min(buildable, possible)
+        u_cost = p.unit_cost if p else 0.0
+        s_price = p.selling_price if p else 0.0
+        comp_cost += u_cost * it.quantity
+        sep_retail += s_price * it.quantity
+        items_out.append(
+            BundleItemOut(
+                id=it.id,
+                product_id=it.product_id,
+                product_sku=p.sku if p else "",
+                product_name=p.name if p else "",
+                quantity=it.quantity,
+                unit_cost=u_cost,
+                selling_price=s_price,
+                total_stock=stock,
+            )
+        )
+
+    return BundleOut(
+        id=b.id,
+        sku=b.sku,
+        name=b.name,
+        description=b.description or "",
+        bundle_price=b.bundle_price,
+        component_cost_total=round(comp_cost, 2),
+        separate_retail_total=round(sep_retail, 2),
+        buildable_qty=buildable if buildable is not None else 0,
+        items=items_out,
+    )
+
+
+@app.get("/api/bundles", response_model=List[BundleOut])
+def list_bundles(db: Session = Depends(get_db)):
+    rows = (
+        db.query(ProductBundle)
+        .filter(ProductBundle.is_archived == False)  # noqa: E712
+        .order_by(ProductBundle.sku.asc())
+        .all()
+    )
+    return [_serialize_bundle(b) for b in rows]
+
+
+@app.post("/api/bundles", response_model=BundleOut, status_code=201)
+def create_bundle(
+    payload: BundleCreate,
+    db: Session = Depends(get_db),
+    current_user: Optional[User] = Depends(require_roles("ADMIN", "WAREHOUSE_MANAGER", "PROCUREMENT")),
+):
+    sku = payload.sku.strip().upper()
+    if db.query(ProductBundle).filter(ProductBundle.sku == sku).first():
+        raise HTTPException(status_code=400, detail=f"Bundle SKU '{sku}' already exists")
+    if not payload.items:
+        raise HTTPException(status_code=400, detail="Bundle must include at least one component product")
+
+    b = ProductBundle(
+        sku=sku,
+        name=payload.name.strip(),
+        description=payload.description.strip(),
+        bundle_price=round(payload.bundle_price, 2),
+        is_archived=False,
+    )
+    db.add(b)
+    db.flush()
+
+    for it in payload.items:
+        prod = db.query(Product).filter(Product.id == it.product_id).first()
+        if not prod:
+            raise HTTPException(status_code=404, detail=f"Component product {it.product_id} not found")
+        db.add(ProductBundleItem(bundle_id=b.id, product_id=prod.id, quantity=it.quantity))
+
+    _record_audit(db, current_user, action="BUNDLE_CREATED", entity_type="bundle", entity_id=b.sku, summary=f"Created kit {b.sku} ({b.name}) with {len(payload.items)} components")
+    db.commit()
+    db.refresh(b)
+    return _serialize_bundle(b)
+
+
+@app.delete("/api/bundles/{bundle_id}")
+def archive_bundle(
+    bundle_id: int,
+    db: Session = Depends(get_db),
+    current_user: Optional[User] = Depends(require_roles("ADMIN", "WAREHOUSE_MANAGER", "PROCUREMENT")),
+):
+    b = db.query(ProductBundle).filter(ProductBundle.id == bundle_id).first()
+    if not b:
+        raise HTTPException(status_code=404, detail="Bundle not found")
+    b.is_archived = True
+    _record_audit(db, current_user, action="BUNDLE_ARCHIVED", entity_type="bundle", entity_id=b.sku, summary=f"Archived bundle {b.sku}")
+    db.commit()
+    return {"archived": True, "id": bundle_id}
+
+
+@app.post("/api/bundles/{bundle_id}/sell")
+def sell_bundle(
+    bundle_id: int,
+    payload: BundleSellRequest,
+    db: Session = Depends(get_db),
+    current_user: Optional[User] = Depends(require_roles("ADMIN", "WAREHOUSE_MANAGER", "PROCUREMENT")),
+):
+    """Sell N kits from a warehouse, automatically deducting every component SKU."""
+    current_user = _resolve_user(current_user)
+    actor = current_user.username if current_user else "System"
+
+    b = db.query(ProductBundle).filter(ProductBundle.id == bundle_id, ProductBundle.is_archived == False).first()  # noqa: E712
+    if not b:
+        raise HTTPException(status_code=404, detail="Bundle not found")
+    wh = db.query(Warehouse).filter(Warehouse.id == payload.warehouse_id).first()
+    if not wh:
+        raise HTTPException(status_code=404, detail="Warehouse not found")
+
+    # Validate stock for all components first
+    for it in b.items:
+        need = it.quantity * payload.quantity
+        lvl = _get_or_create_level(db, it.product_id, wh.id)
+        avail = lvl.quantity_on_hand - lvl.reserved_qty
+        if avail < need:
+            sku = it.product.sku if it.product else str(it.product_id)
+            raise HTTPException(
+                status_code=400,
+                detail=f"Not enough {sku} in {wh.name} ({avail} available, {need} needed for {payload.quantity} kit(s))",
+            )
+
+    ref = f"KIT-{b.sku}-{_utcnow().strftime('%Y%m%d%H%M')}"
+    total_retail = sum((it.product.selling_price if it.product else 0.0) * it.quantity for it in b.items) or 1.0
+    deducted = []
+
+    for it in b.items:
+        need = it.quantity * payload.quantity
+        lvl = _get_or_create_level(db, it.product_id, wh.id)
+        lvl.quantity_on_hand -= need
+        _deduct_batches_fefo(db, it.product_id, wh.id, need)
+        # Allocate proportional unit price from bundle_price
+        comp_share = ((it.product.selling_price if it.product else 0.0) * it.quantity) / total_retail
+        alloc_unit_price = round((b.bundle_price * comp_share) / max(1, it.quantity), 2)
+        db.add(
+            StockMovement(
+                product_id=it.product_id,
+                warehouse_id=wh.id,
+                movement_type="OUT",
+                quantity=-need,
+                unit_price=alloc_unit_price,
+                reference=ref,
+                notes=f"Kit sale: {payload.quantity}× {b.name}" + (f" ({payload.customer_name})" if payload.customer_name else ""),
+                performed_by=actor,
+            )
+        )
+        deducted.append({"sku": it.product.sku if it.product else "", "quantity_deducted": need})
+
+    total_sale = round(b.bundle_price * payload.quantity, 2)
+    _record_audit(
+        db,
+        current_user,
+        action="BUNDLE_SOLD",
+        entity_type="bundle",
+        entity_id=b.sku,
+        summary=f"Sold {payload.quantity}× {b.name} from {wh.code} (${total_sale:,.2f}) — deducted {len(deducted)} component SKUs",
+    )
+    db.commit()
+    return {
+        "reference": ref,
+        "bundle_sku": b.sku,
+        "bundle_name": b.name,
+        "kits_sold": payload.quantity,
+        "total_amount": total_sale,
+        "deducted_components": deducted,
+    }
+
+
+# ==============================================================================
+# SMARTER BUSINESS INSIGHTS (PROFIT & MARGIN, EXECUTIVE DIGEST, SUPPLIER PRICES)
+# ==============================================================================
+
+@app.get("/api/insights/profitability")
+def get_profitability(
+    days: int = Query(default=90, ge=7, le=365),
+    db: Session = Depends(get_db),
+):
+    return compute_profitability(db, lookback_days=days)
+
+
+@app.get("/api/insights/executive-summary")
+def get_executive_summary(
+    period: str = Query(default="daily"),
+    db: Session = Depends(get_db),
+):
+    return compute_executive_summary(db, period=period)
+
+
+@app.post("/api/insights/executive-summary/email")
+def email_executive_summary(
+    period: str = Query(default="daily"),
+    db: Session = Depends(get_db),
+    current_user: Optional[User] = Depends(require_roles("ADMIN", "WAREHOUSE_MANAGER", "PROCUREMENT")),
+):
+    digest = compute_executive_summary(db, period=period)
+    cfg = _get_or_create_alert_config(db)
+    settings = _get_or_create_settings(db)
+    sym = settings.currency_symbol
+    smtp_host = os.getenv("SMTP_HOST", "").strip()
+    status = "no_recipients"
+
+    if cfg.email_recipients and smtp_host:
+        try:
+            msg = EmailMessage()
+            msg["Subject"] = f"[{settings.company_name}] {digest['period_label']}"
+            msg["From"] = os.getenv("SMTP_FROM", "digest@enivac-erp.local")
+            msg["To"] = cfg.email_recipients
+            k = digest["kpis"]
+            lines = [
+                f"{digest['period_label']} ({digest['generated_at'][:10]})",
+                f"Sales: {sym}{k['revenue']:,.2f} | Net Profit: {sym}{k['net_profit']:,.2f} ({k['margin_pct']}%) | Units Sold: {k['units_sold']}",
+                f"Critical Stockouts: {k['critical_stockouts']} | Pending Deliveries: {k['pending_deliveries']} | High Anomalies: {k['high_anomalies_30d']}",
+                "",
+                "Top 5 Movers:",
+            ]
+            for m in digest["top_movers"]:
+                lines.append(f"  - {m['sku']} {m['product_name']}: {m['units_sold']}u ({sym}{m['revenue']:,.2f})")
+            msg.set_content("\n".join(lines))
+            port = int(os.getenv("SMTP_PORT", "587"))
+            with smtplib.SMTP(smtp_host, port, timeout=8) as srv:
+                srv.starttls()
+                u, p = os.getenv("SMTP_USER", ""), os.getenv("SMTP_PASS", "")
+                if u and p:
+                    srv.login(u, p)
+                srv.send_message(msg)
+            status = f"sent to {cfg.email_recipients}"
+        except Exception as exc:
+            status = f"error: {exc}"
+    elif cfg.email_recipients:
+        status = f"ready for {cfg.email_recipients} (set SMTP_HOST env var to send live email)"
+    else:
+        status = "configure email recipients under Governance → Alert Thresholds"
+
+    _record_audit(
+        db,
+        current_user,
+        action="EXECUTIVE_DIGEST_SENT",
+        entity_type="report",
+        entity_id=digest["period"],
+        summary=f"Triggered {digest['period_label']} email ({status})",
+    )
+    db.commit()
+    return {"status": status, "period": digest["period"]}
+
+
+@app.get("/api/insights/supplier-prices")
+def get_supplier_price_history(db: Session = Depends(get_db)):
+    return compute_supplier_price_history(db)
+
+
+# ==============================================================================
+# INTEGRATIONS (SHOPIFY / WOOCOMMERCE) & AUTOMATED BACKUPS
+# ==============================================================================
+
+def _serialize_store(st: StoreIntegration) -> StoreIntegrationOut:
+    return StoreIntegrationOut(
+        id=st.id,
+        platform=st.platform,
+        store_name=st.store_name,
+        store_url=st.store_url,
+        has_credentials=bool(st.api_key),
+        default_warehouse_id=st.default_warehouse_id,
+        warehouse_code=st.warehouse.code if st.warehouse else "",
+        auto_sync_enabled=bool(st.auto_sync_enabled),
+        last_synced_at=st.last_synced_at,
+        last_sync_status=st.last_sync_status or "Not synced yet",
+        created_at=st.created_at,
+    )
+
+
+@app.get("/api/integrations", response_model=List[StoreIntegrationOut])
+def list_integrations(db: Session = Depends(get_db)):
+    rows = db.query(StoreIntegration).order_by(StoreIntegration.created_at.desc()).all()
+    return [_serialize_store(r) for r in rows]
+
+
+@app.post("/api/integrations", response_model=StoreIntegrationOut, status_code=201)
+def create_integration(
+    payload: StoreIntegrationCreate,
+    db: Session = Depends(get_db),
+    current_user: Optional[User] = Depends(require_roles("ADMIN", "WAREHOUSE_MANAGER")),
+):
+    plat = payload.platform.strip().upper()
+    if plat not in ("SHOPIFY", "WOOCOMMERCE"):
+        raise HTTPException(status_code=400, detail="Platform must be SHOPIFY or WOOCOMMERCE")
+    st = StoreIntegration(
+        platform=plat,
+        store_name=payload.store_name.strip(),
+        store_url=payload.store_url.strip(),
+        api_key=payload.api_key.strip(),
+        api_secret=payload.api_secret.strip(),
+        default_warehouse_id=payload.default_warehouse_id,
+        auto_sync_enabled=payload.auto_sync_enabled,
+        last_sync_status="Connected — ready to sync",
+    )
+    db.add(st)
+    db.flush()
+    _record_audit(db, current_user, action="STORE_CONNECTED", entity_type="integration", entity_id=str(st.id), summary=f"Connected {plat} store '{st.store_name}'")
+    db.commit()
+    db.refresh(st)
+    return _serialize_store(st)
+
+
+@app.delete("/api/integrations/{integration_id}")
+def delete_integration(
+    integration_id: int,
+    db: Session = Depends(get_db),
+    current_user: Optional[User] = Depends(require_roles("ADMIN")),
+):
+    st = db.query(StoreIntegration).filter(StoreIntegration.id == integration_id).first()
+    if not st:
+        raise HTTPException(status_code=404, detail="Integration not found")
+    name = st.store_name
+    db.delete(st)
+    _record_audit(db, current_user, action="STORE_REMOVED", entity_type="integration", entity_id=str(integration_id), summary=f"Removed store connection '{name}'")
+    db.commit()
+    return {"deleted": True, "id": integration_id}
+
+
+@app.post("/api/integrations/{integration_id}/pull-orders")
+def trigger_pull_orders(
+    integration_id: int,
+    simulate: bool = Query(default=False),
+    db: Session = Depends(get_db),
+    current_user: Optional[User] = Depends(require_roles("ADMIN", "WAREHOUSE_MANAGER", "PROCUREMENT")),
+):
+    st = db.query(StoreIntegration).filter(StoreIntegration.id == integration_id).first()
+    if not st:
+        raise HTTPException(status_code=404, detail="Integration not found")
+    try:
+        res = pull_store_orders(db, st, simulate=simulate)
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Store API error: {exc}") from exc
+    _record_audit(db, current_user, action="STORE_PULL_ORDERS", entity_type="integration", entity_id=str(st.id), summary=f"{st.store_name}: {res.get('status')}")
+    db.commit()
+    return res
+
+
+@app.post("/api/integrations/{integration_id}/push-stock")
+def trigger_push_stock(
+    integration_id: int,
+    simulate: bool = Query(default=False),
+    db: Session = Depends(get_db),
+    current_user: Optional[User] = Depends(require_roles("ADMIN", "WAREHOUSE_MANAGER", "PROCUREMENT")),
+):
+    st = db.query(StoreIntegration).filter(StoreIntegration.id == integration_id).first()
+    if not st:
+        raise HTTPException(status_code=404, detail="Integration not found")
+    res = push_stock_to_store(db, st, simulate=simulate)
+    _record_audit(db, current_user, action="STORE_PUSH_STOCK", entity_type="integration", entity_id=str(st.id), summary=f"{st.store_name}: {res.get('status')}")
+    db.commit()
+    return res
+
+
+@app.get("/api/backup/summary")
+def backup_summary(db: Session = Depends(get_db)):
+    return get_backup_summary(db)
+
+
+@app.get("/api/backup/export")
+def export_full_backup(
+    db: Session = Depends(get_db),
+    current_user: Optional[User] = Depends(get_optional_user),
+):
+    zip_bytes = build_full_backup_zip(db)
+    fname = f"enivac_erp_backup_{_utcnow().strftime('%Y%m%d_%H%M')}.zip"
+    _record_audit(db, current_user, action="BACKUP_EXPORTED", entity_type="backup", entity_id=fname, summary=f"Downloaded full JSON/CSV ZIP backup ({len(zip_bytes):,} bytes)")
+    db.commit()
+    return Response(
+        content=zip_bytes,
+        media_type="application/zip",
+        headers={"Content-Disposition": f'attachment; filename="{fname}"'},
+    )

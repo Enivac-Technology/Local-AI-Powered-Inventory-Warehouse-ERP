@@ -567,6 +567,215 @@ export interface AlertConfig {
   email_recipients: string;
 }
 
+export interface BusinessSettings {
+  company_name: string;
+  currency_code: string;
+  currency_symbol: string;
+  tax_name: string;
+  default_tax_rate: number;
+}
+
+export interface PickListResponse {
+  so_id: number;
+  so_number: string;
+  status: string;
+  customer_name: string;
+  warehouse_code: string;
+  warehouse_name: string;
+  due_date: string | null;
+  total_units: number;
+  items: {
+    product_id: number;
+    sku: string;
+    product_name: string;
+    bin_location: string;
+    pick_qty: number;
+    on_hand_qty: number;
+    fefo_lot: string | null;
+    fefo_expiry: string | null;
+  }[];
+}
+
+export interface ReturnOrderItem {
+  id: number;
+  rma_number: string;
+  return_type: "CUSTOMER" | "SUPPLIER";
+  party_name: string;
+  product_id: number;
+  product_sku: string;
+  product_name: string;
+  warehouse_id: number;
+  warehouse_name: string;
+  warehouse_code: string;
+  quantity: number;
+  unit_amount: number;
+  credit_amount: number;
+  disposition: "RESTOCK" | "DAMAGED";
+  reason: string;
+  reference: string;
+  status: string;
+  performed_by: string;
+  created_at: string;
+}
+
+export interface ReturnsResponse {
+  summary: {
+    total_rmas: number;
+    restocked_units: number;
+    damaged_units: number;
+    total_credits_issued: number;
+  };
+  items: ReturnOrderItem[];
+}
+
+export interface ProductBundle {
+  id: number;
+  sku: string;
+  name: string;
+  description: string;
+  bundle_price: number;
+  component_cost_total: number;
+  separate_retail_total: number;
+  buildable_qty: number;
+  items: {
+    id: number;
+    product_id: number;
+    product_sku: string;
+    product_name: string;
+    quantity: number;
+    unit_cost: number;
+    selling_price: number;
+    total_stock: number;
+  }[];
+}
+
+export interface ProfitabilityResponse {
+  lookback_days: number;
+  summary: {
+    total_units_sold: number;
+    total_revenue: number;
+    total_cost: number;
+    total_net_profit: number;
+    overall_margin_pct: number;
+  };
+  by_product: {
+    product_id: number;
+    sku: string;
+    product_name: string;
+    category: string;
+    units_sold: number;
+    revenue: number;
+    cost: number;
+    net_profit: number;
+    margin_pct: number;
+  }[];
+  by_category: {
+    category: string;
+    units_sold: number;
+    revenue: number;
+    cost: number;
+    net_profit: number;
+    margin_pct: number;
+  }[];
+  by_customer: {
+    customer_id: number;
+    customer_name: string;
+    email: string | null;
+    order_count: number;
+    units_bought: number;
+    revenue: number;
+    cost: number;
+    net_profit: number;
+    margin_pct: number;
+  }[];
+}
+
+export interface ExecutiveSummaryResponse {
+  period: "daily" | "weekly";
+  period_label: string;
+  generated_at: string;
+  kpis: {
+    units_sold: number;
+    revenue: number;
+    net_profit: number;
+    margin_pct: number;
+    total_movements: number;
+    critical_stockouts: number;
+    pending_deliveries: number;
+    high_anomalies_30d: number;
+    expiring_lots_30d: number;
+  };
+  top_movers: {
+    sku: string;
+    product_name: string;
+    category: string;
+    units_sold: number;
+    revenue: number;
+    net_profit: number;
+  }[];
+  low_stock_warnings: {
+    sku: string;
+    product_name: string;
+    current_stock: number;
+    days_until_stockout: number;
+    risk_level: string;
+    recommended_order_qty: number;
+  }[];
+  pending_deliveries: {
+    po_number: string;
+    supplier_name: string;
+    warehouse_name: string;
+    status: string;
+    expected_date: string;
+    overdue: boolean;
+    total_cost: number;
+    item_count: number;
+  }[];
+}
+
+export interface SupplierPriceHistoryResponse {
+  summary: {
+    tracked_pairs: number;
+    price_hikes_detected: number;
+    price_drops_detected: number;
+  };
+  items: {
+    supplier_id: number;
+    supplier_name: string;
+    product_id: number;
+    sku: string;
+    product_name: string;
+    po_count: number;
+    first_price: number;
+    previous_price: number;
+    latest_price: number;
+    change_amount: number;
+    change_pct: number;
+    status: "INCREASED" | "DECREASED" | "STABLE";
+    history: { date: string; po_number: string; unit_cost: number; quantity: number }[];
+  }[];
+}
+
+export interface StoreIntegration {
+  id: number;
+  platform: "SHOPIFY" | "WOOCOMMERCE";
+  store_name: string;
+  store_url: string;
+  has_credentials: boolean;
+  default_warehouse_id: number | null;
+  warehouse_code: string;
+  auto_sync_enabled: boolean;
+  last_synced_at: string | null;
+  last_sync_status: string;
+  created_at: string;
+}
+
+export interface BackupSummary {
+  generated_at: string;
+  total_records: number;
+  tables: Record<string, number>;
+}
+
 export function getExportUrl(path: string): string {
   return `${API_BASE}${path}`;
 }
@@ -800,4 +1009,79 @@ export const api = {
     request<AlertConfig>("/api/alerts/config", { method: "PUT", body: JSON.stringify(payload) }),
   dispatchAlerts: () =>
     request<{ webhook: string; email: string; alert_count: number }>("/api/alerts/dispatch", { method: "POST" }),
+  // Everyday Operations: Currency/Tax, Pick Lists, Returns (RMA), Bundles/Kits
+  getSettings: () => request<BusinessSettings>("/api/settings"),
+  updateSettings: (payload: Partial<BusinessSettings>) =>
+    request<BusinessSettings>("/api/settings", { method: "PUT", body: JSON.stringify(payload) }),
+  getSalesOrderPickList: (soId: number) =>
+    request<PickListResponse>(`/api/sales-orders/${soId}/pick-list`),
+  getReturns: () => request<ReturnsResponse>("/api/returns"),
+  createReturn: (payload: {
+    return_type: "CUSTOMER" | "SUPPLIER";
+    party_name: string;
+    product_id: number;
+    warehouse_id: number;
+    quantity: number;
+    unit_amount?: number;
+    disposition: "RESTOCK" | "DAMAGED";
+    reason?: string;
+    reference?: string;
+  }) => request<ReturnOrderItem>("/api/returns", { method: "POST", body: JSON.stringify(payload) }),
+  getBundles: () => request<ProductBundle[]>("/api/bundles"),
+  createBundle: (payload: {
+    sku: string;
+    name: string;
+    description?: string;
+    bundle_price: number;
+    items: { product_id: number; quantity: number }[];
+  }) => request<ProductBundle>("/api/bundles", { method: "POST", body: JSON.stringify(payload) }),
+  archiveBundle: (bundleId: number) =>
+    request<{ archived: boolean; id: number }>(`/api/bundles/${bundleId}`, { method: "DELETE" }),
+  sellBundle: (
+    bundleId: number,
+    payload: { warehouse_id: number; quantity: number; customer_name?: string; notes?: string }
+  ) =>
+    request<{
+      reference: string;
+      bundle_sku: string;
+      bundle_name: string;
+      kits_sold: number;
+      total_amount: number;
+      deducted_components: { sku: string; quantity_deducted: number }[];
+    }>(`/api/bundles/${bundleId}/sell`, { method: "POST", body: JSON.stringify(payload) }),
+  // Smarter Business Insights (Money View)
+  getProfitability: (days = 90) =>
+    request<ProfitabilityResponse>(`/api/insights/profitability?days=${days}`),
+  getExecutiveSummary: (period: "daily" | "weekly" = "daily") =>
+    request<ExecutiveSummaryResponse>(`/api/insights/executive-summary?period=${period}`),
+  emailExecutiveSummary: (period: "daily" | "weekly" = "daily") =>
+    request<{ status: string; period: string }>(`/api/insights/executive-summary/email?period=${period}`, {
+      method: "POST",
+    }),
+  getSupplierPriceHistory: () =>
+    request<SupplierPriceHistoryResponse>("/api/insights/supplier-prices"),
+  // Integrations (Shopify / WooCommerce) & Backups
+  getIntegrations: () => request<StoreIntegration[]>("/api/integrations"),
+  createIntegration: (payload: {
+    platform: "SHOPIFY" | "WOOCOMMERCE";
+    store_name: string;
+    store_url: string;
+    api_key?: string;
+    api_secret?: string;
+    default_warehouse_id?: number | null;
+    auto_sync_enabled?: boolean;
+  }) => request<StoreIntegration>("/api/integrations", { method: "POST", body: JSON.stringify(payload) }),
+  deleteIntegration: (id: number) =>
+    request<{ deleted: boolean; id: number }>(`/api/integrations/${id}`, { method: "DELETE" }),
+  pullStoreOrders: (id: number, simulate = false) =>
+    request<{ imported: number; skipped: number; reserved_units: number; status: string }>(
+      `/api/integrations/${id}/pull-orders${simulate ? "?simulate=true" : ""}`,
+      { method: "POST" }
+    ),
+  pushStoreStock: (id: number, simulate = false) =>
+    request<{ pushed: number; errors: number; mode: string; status: string }>(
+      `/api/integrations/${id}/push-stock${simulate ? "?simulate=true" : ""}`,
+      { method: "POST" }
+    ),
+  getBackupSummary: () => request<BackupSummary>("/api/backup/summary"),
 };

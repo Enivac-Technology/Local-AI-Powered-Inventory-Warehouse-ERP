@@ -40,6 +40,10 @@ import {
   UserCircle,
   Check,
   LogOut,
+  RotateCcw,
+  Search,
+  Smartphone,
+  Store,
 } from "lucide-react";
 import {
   api,
@@ -56,6 +60,7 @@ import {
   type ForecastResponse,
   type UserProfile,
   type AlertsResponse,
+  type BusinessSettings,
 } from "@/lib/api";
 import { ForecastChart } from "@/components/ForecastChart";
 import { CategoryValueChart } from "@/components/CategoryValueChart";
@@ -67,14 +72,20 @@ import { LabelPrintModal } from "@/components/LabelPrintModal";
 import { SmarterAIStudio } from "@/components/SmarterAIStudio";
 import { SalesOrdersPanel } from "@/components/SalesOrdersPanel";
 import { BatchesAuditPanel } from "@/components/BatchesAuditPanel";
+import { ReturnsBundlesPanel } from "@/components/ReturnsBundlesPanel";
+import { BusinessInsightsPanel } from "@/components/BusinessInsightsPanel";
+import { IntegrationsBackupPanel } from "@/components/IntegrationsBackupPanel";
 import { GovernancePanel } from "@/components/GovernancePanel";
 import { LoginView } from "@/components/LoginView";
 import { EnivacLogoMark } from "@/components/EnivacLogo";
+import { OnboardingChecklist } from "@/components/OnboardingChecklist";
+import { CommandPalette, type CommandAction } from "@/components/CommandPalette";
+import { MobileWarehouseMode } from "@/components/MobileWarehouseMode";
 import { printPurchaseOrder } from "@/lib/barcode";
 import { subscribeFirebaseAuth, firebaseSignOut, getSavedFirebaseProfile } from "@/lib/firebase";
 import { getStoredToken, setStoredToken } from "@/lib/api";
 
-type TabId = "overview" | "inventory" | "sales" | "audit" | "forecast" | "intelligence" | "strategy" | "operations" | "governance";
+type TabId = "overview" | "inventory" | "sales" | "returns" | "audit" | "insights" | "forecast" | "intelligence" | "strategy" | "operations" | "integrations" | "governance";
 
 export default function ErpApp() {
   const [mounted, setMounted] = useState(false);
@@ -98,6 +109,8 @@ export default function ErpApp() {
   const [currentUser, setCurrentUser] = useState<UserProfile | null>(null);
   const [alertsData, setAlertsData] = useState<AlertsResponse | null>(null);
   const [showAlertDrawer, setShowAlertDrawer] = useState(false);
+  const [bizSettings, setBizSettings] = useState<BusinessSettings | null>(null);
+  const curSym = bizSettings?.currency_symbol || "$";
 
   // Inventory filters
   const [search, setSearch] = useState("");
@@ -123,6 +136,10 @@ export default function ErpApp() {
   }>({ open: false, mode: "import", entity: "products" });
   const [showScanner, setShowScanner] = useState(false);
   const [labelModal, setLabelModal] = useState<{ open: boolean; selectedIds?: number[] }>({ open: false });
+  const [showCommandPalette, setShowCommandPalette] = useState(false);
+  const [mobileMode, setMobileMode] = useState(false);
+  const [onboardingDismissed, setOnboardingDismissed] = useState(false);
+  const [hasPrintedLabels, setHasPrintedLabels] = useState(false);
 
   // Inline Edit Modals
   const [editingProduct, setEditingProduct] = useState<{
@@ -201,7 +218,7 @@ export default function ErpApp() {
     setLoading(true);
     setError(null);
     try {
-      const [ov, prods, whs, sups, mvs, pos, recs, anoms, abc, me, al] = await Promise.all([
+      const [ov, prods, whs, sups, mvs, pos, recs, anoms, abc, me, al, bset] = await Promise.all([
         api.getOverview(),
         api.getProducts(undefined, undefined, showArchived),
         api.getWarehouses(showArchived),
@@ -213,6 +230,7 @@ export default function ErpApp() {
         api.getAbcXyz(),
         api.getMe().catch(() => null),
         api.getAlerts().catch(() => null),
+        api.getSettings().catch(() => null),
       ]);
       setOverview(ov);
       setProducts(prods);
@@ -225,6 +243,7 @@ export default function ErpApp() {
       setAbcXyz(abc);
       setCurrentUser(me);
       setAlertsData(al);
+      setBizSettings(bset);
 
       if (prods.length > 0) {
         setSelectedProductId((prev) => prev ?? prods[0].id);
@@ -255,6 +274,10 @@ export default function ErpApp() {
 
   useEffect(() => {
     setMounted(true);
+    if (typeof window !== "undefined") {
+      setOnboardingDismissed(window.localStorage.getItem("enivac_onboarding_dismissed") === "1");
+      setHasPrintedLabels(window.localStorage.getItem("enivac_labels_printed") === "1");
+    }
     let cancelled = false;
 
     const checkSession = async () => {
@@ -338,6 +361,18 @@ export default function ErpApp() {
       }
     });
   }, [loadAll]);
+
+  // Global Ctrl+K / Cmd+K shortcut for Command Palette
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setShowCommandPalette((v) => !v);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
 
   const handleLogout = async () => {
     await firebaseSignOut().catch(() => {});
@@ -619,7 +654,9 @@ export default function ErpApp() {
     { id: "overview", label: "Overview", icon: <LayoutDashboard className="h-4 w-4" /> },
     { id: "inventory", label: "Inventory & Ledger", icon: <Package className="h-4 w-4" />, badge: products.length },
     { id: "sales", label: "Sales & Customers", icon: <Receipt className="h-4 w-4" /> },
+    { id: "returns", label: "Returns & Kits", icon: <RotateCcw className="h-4 w-4" /> },
     { id: "audit", label: "Lots & Cycle Audit", icon: <ClipboardCheck className="h-4 w-4" /> },
+    { id: "insights", label: "Money & Insights", icon: <DollarSign className="h-4 w-4" /> },
     {
       id: "forecast",
       label: "AI Forecast & Reorder",
@@ -634,6 +671,7 @@ export default function ErpApp() {
     },
     { id: "strategy", label: "AI Strategy & Sim", icon: <Sliders className="h-4 w-4" /> },
     { id: "operations", label: "Warehouses & POs", icon: <WarehouseIcon className="h-4 w-4" /> },
+    { id: "integrations", label: "Integrations & Backup", icon: <Store className="h-4 w-4" /> },
     { id: "governance", label: "Governance & Audit", icon: <ShieldCheck className="h-4 w-4" /> },
   ];
 
@@ -727,6 +765,25 @@ export default function ErpApp() {
               <p className="mt-0.5 text-xs font-medium text-slate-700">Real-Time Inventory, Multi-Warehouse Operations & Offline Predictive Intelligence</p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
+              <button
+                onClick={() => setShowCommandPalette(true)}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-600 transition hover:bg-slate-100 hover:text-slate-900"
+                title="Quick Jump & Shortcuts (Ctrl + K)"
+              >
+                <Search className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">Quick Jump</span>
+                <kbd className="rounded border border-slate-300 bg-white px-1.5 py-0.5 font-mono text-[10px] font-bold text-slate-500">
+                  Ctrl K
+                </kbd>
+              </button>
+              <button
+                onClick={() => setMobileMode(true)}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1.5 text-xs font-semibold text-indigo-800 transition hover:bg-indigo-100"
+                title="Big-Button Mobile Warehouse Mode"
+              >
+                <Smartphone className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">Mobile Mode</span>
+              </button>
               {products.length === 0 && (
                 <button
                   onClick={() => handleLoadDemoData(false)}
@@ -931,19 +988,41 @@ export default function ErpApp() {
               {/* TAB 1: OVERVIEW */}
               {activeTab === "overview" && overview && (
                 <div className="space-y-6">
+                  {!onboardingDismissed && (
+                    <OnboardingChecklist
+                      hasWarehouse={warehouses.length > 0}
+                      hasProducts={products.length > 0}
+                      hasPrintedLabels={hasPrintedLabels}
+                      hasOrders={purchaseOrders.length > 0}
+                      onAddWarehouse={() => setShowAddWarehouse(true)}
+                      onImportProducts={() =>
+                        setImportExportModal({ open: true, mode: "import", entity: "products" })
+                      }
+                      onPrintLabels={() => {
+                        setHasPrintedLabels(true);
+                        window.localStorage.setItem("enivac_labels_printed", "1");
+                        setLabelModal({ open: true });
+                      }}
+                      onCreateOrder={() => setShowManualPO(true)}
+                      onDismiss={() => {
+                        setOnboardingDismissed(true);
+                        window.localStorage.setItem("enivac_onboarding_dismissed", "1");
+                      }}
+                    />
+                  )}
                   {/* 6 Rich Executive KPI Cards */}
                   <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">
                     <KpiCard
                       label="Inventory Cost Value"
-                      value={`$${overview.kpis.total_inventory_value.toLocaleString()}`}
+                      value={`${curSym}${overview.kpis.total_inventory_value.toLocaleString()}`}
                       sub={`${overview.kpis.total_units.toLocaleString()} units across ${overview.kpis.total_skus} active SKUs`}
                       accent="cyan"
                       icon={<DollarSign className="h-4 w-4 text-cyan-600" />}
                     />
                     <KpiCard
                       label="Est. Retail Value & Gross Margin"
-                      value={`$${overview.kpis.total_retail_value.toLocaleString()}`}
-                      sub={`Potential Margin: $${overview.kpis.potential_gross_margin.toLocaleString()} (${overview.kpis.avg_margin_pct}%)`}
+                      value={`${curSym}${overview.kpis.total_retail_value.toLocaleString()}`}
+                      sub={`Potential Margin: ${curSym}${overview.kpis.potential_gross_margin.toLocaleString()} (${overview.kpis.avg_margin_pct}%)`}
                       accent="emerald"
                       icon={<BarChart3 className="h-4 w-4 text-emerald-600" />}
                     />
@@ -1435,6 +1514,20 @@ export default function ErpApp() {
                 <SalesOrdersPanel
                   products={products}
                   warehouses={warehouses}
+                  settings={bizSettings}
+                  onDataChanged={async (msg) => {
+                    showToast(msg);
+                    await loadAll();
+                  }}
+                />
+              )}
+
+              {/* TAB: RETURNS (RMA) & PRODUCT BUNDLES / KITS */}
+              {activeTab === "returns" && (
+                <ReturnsBundlesPanel
+                  products={products}
+                  warehouses={warehouses}
+                  settings={bizSettings}
                   onDataChanged={async (msg) => {
                     showToast(msg);
                     await loadAll();
@@ -1451,6 +1544,14 @@ export default function ErpApp() {
                     showToast(msg);
                     await loadAll();
                   }}
+                />
+              )}
+
+              {/* TAB: MONEY & BUSINESS INSIGHTS */}
+              {activeTab === "insights" && (
+                <BusinessInsightsPanel
+                  settings={bizSettings}
+                  onNotify={(msg) => showToast(msg)}
                 />
               )}
 
@@ -1718,6 +1819,17 @@ export default function ErpApp() {
                 />
               )}
 
+              {/* TAB: INTEGRATIONS (SHOPIFY/WOOCOMMERCE) & BACKUPS */}
+              {activeTab === "integrations" && (
+                <IntegrationsBackupPanel
+                  warehouses={warehouses}
+                  onDataChanged={async (msg) => {
+                    showToast(msg);
+                    await loadAll();
+                  }}
+                />
+              )}
+
               {/* TAB: GOVERNANCE, RBAC, AUDIT TRAIL & ALERT SETTINGS */}
               {activeTab === "governance" && (
                 <GovernancePanel
@@ -1882,7 +1994,7 @@ export default function ErpApp() {
 
                             <div className="flex flex-wrap items-center gap-1.5">
                               <button
-                                onClick={() => printPurchaseOrder(po)}
+                                onClick={() => printPurchaseOrder(po, bizSettings)}
                                 className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
                                 title="Print or Save PO as PDF"
                               >
@@ -2682,6 +2794,50 @@ export default function ErpApp() {
           products={products}
           initialSelectedIds={labelModal.selectedIds}
           onClose={() => setLabelModal({ open: false })}
+        />
+      )}
+
+      {/* Command Palette (Ctrl + K) */}
+      <CommandPalette
+        open={showCommandPalette}
+        onClose={() => setShowCommandPalette(false)}
+        products={products}
+        purchaseOrders={purchaseOrders}
+        warehouses={warehouses}
+        suppliers={suppliers}
+        onSelectProduct={(sku) => {
+          setSearch(sku);
+          setActiveTab("inventory");
+        }}
+        onJumpTab={(tab) => setActiveTab(tab as TabId)}
+        quickActions={[
+          { id: "act-scan", label: "Scan Barcode / QR Code", sub: "USB scanner or webcam", group: "Action", run: () => setShowScanner(true) },
+          { id: "act-mobile", label: "Open Mobile Warehouse Mode", sub: "Big-button phone floor view", group: "Action", run: () => setMobileMode(true) },
+          { id: "act-add-prod", label: "Add New Product", sub: "Create SKU in catalog", group: "Action", run: () => setShowAddProduct(true) },
+          { id: "act-move", label: "Record Stock Movement", sub: "IN / OUT / TRANSFER / ADJUST", group: "Action", run: () => setShowMoveModal(true) },
+          { id: "act-po", label: "Build Manual Purchase Order", sub: "Multi-SKU supplier order", group: "Action", run: () => setShowManualPO(true) },
+          { id: "act-import", label: "Bulk Import CSV / Excel", sub: "Upload products, counts, suppliers", group: "Action", run: () => setImportExportModal({ open: true, mode: "import", entity: "products" }) },
+          { id: "act-labels", label: "Print SKU & Bin Labels", sub: "Code 128 + QR thermal/A4", group: "Action", run: () => { setHasPrintedLabels(true); window.localStorage.setItem("enivac_labels_printed", "1"); setLabelModal({ open: true }); } },
+          { id: "act-guide", label: "Show Setup Onboarding Checklist", sub: "4-step quick start guide", group: "Action", run: () => { setOnboardingDismissed(false); window.localStorage.removeItem("enivac_onboarding_dismissed"); setActiveTab("overview"); } },
+          ...navItems.map<CommandAction>((n) => ({
+            id: `nav-${n.id}`,
+            label: `Go to ${n.label}`,
+            group: "Navigate",
+            run: () => setActiveTab(n.id),
+          })),
+        ]}
+      />
+
+      {/* Full-Screen Mobile Warehouse Mode */}
+      {mobileMode && (
+        <MobileWarehouseMode
+          products={products}
+          warehouses={warehouses}
+          onExit={() => setMobileMode(false)}
+          onLogged={async (msg) => {
+            showToast(msg);
+            await loadAll();
+          }}
         />
       )}
     </div>

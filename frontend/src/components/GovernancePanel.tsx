@@ -10,6 +10,7 @@ import {
   Send,
   Save,
   X,
+  Globe,
 } from "lucide-react";
 import {
   api,
@@ -17,6 +18,7 @@ import {
   type UserRole,
   type AuditLogEntry,
   type AlertConfig,
+  type BusinessSettings,
 } from "@/lib/api";
 
 interface Props {
@@ -25,12 +27,13 @@ interface Props {
 }
 
 export function GovernancePanel({ currentUser, onNotify }: Props) {
-  const [subTab, setSubTab] = useState<"audit" | "users" | "alerts">("audit");
+  const [subTab, setSubTab] = useState<"audit" | "users" | "alerts" | "settings">("audit");
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
   const [actionFilter, setActionFilter] = useState("ALL");
   const [userFilter, setUserFilter] = useState("");
   const [users, setUsers] = useState<UserProfile[]>([]);
   const [alertCfg, setAlertCfg] = useState<AlertConfig | null>(null);
+  const [bizSettings, setBizSettings] = useState<BusinessSettings | null>(null);
   const [dispatching, setDispatching] = useState(false);
 
   const [showAddUser, setShowAddUser] = useState(false);
@@ -52,14 +55,16 @@ export function GovernancePanel({ currentUser, onNotify }: Props) {
 
   const loadAll = useCallback(async () => {
     try {
-      const [logs, uList, cfg] = await Promise.all([
+      const [logs, uList, cfg, biz] = await Promise.all([
         api.getAuditLogs(actionFilter, userFilter || undefined, 100),
         api.getUsers(),
         api.getAlertConfig(),
+        api.getSettings(),
       ]);
       setAuditLogs(logs);
       setUsers(uList);
       setAlertCfg(cfg);
+      setBizSettings(biz);
     } catch {
       // handled gracefully
     }
@@ -177,6 +182,16 @@ export function GovernancePanel({ currentUser, onNotify }: Props) {
             }`}
           >
             <BellRing className="h-4 w-4" /> Alert Thresholds & Webhooks
+          </button>
+          <button
+            onClick={() => setSubTab("settings")}
+            className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold transition ${
+              subTab === "settings"
+                ? "bg-slate-950 text-white"
+                : "border border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+            }`}
+          >
+            <Globe className="h-4 w-4" /> Currency & Tax
           </button>
         </div>
 
@@ -425,6 +440,113 @@ export function GovernancePanel({ currentUser, onNotify }: Props) {
               className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 font-bold text-white hover:bg-indigo-500"
             >
               <Save className="h-3.5 w-3.5" /> Save Alert Rules
+            </button>
+          </div>
+        </form>
+      )}
+
+      {/* 4. MULTI-CURRENCY & TAX SETTINGS */}
+      {subTab === "settings" && bizSettings && (
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            try {
+              const saved = await api.updateSettings(bizSettings);
+              setBizSettings(saved);
+              onNotify(`Saved currency (${saved.currency_code}) & ${saved.tax_name} (${saved.default_tax_rate}%)`);
+            } catch (err) {
+              onNotify(err instanceof Error ? err.message : "Failed to save settings");
+            }
+          }}
+          className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm space-y-4 text-xs"
+        >
+          <div>
+            <h2 className="text-base font-bold text-slate-950">Multi-Currency & Default Tax Settings</h2>
+            <p className="text-xs text-slate-600">
+              Choose your local currency and default sales tax / VAT % — applies automatically to dashboards, POs, invoices, and credit notes
+            </p>
+          </div>
+
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <label className="block">
+              <span className="mb-1 block font-semibold text-slate-800">Company / Business Name (on PDFs)</span>
+              <input
+                required
+                value={bizSettings.company_name}
+                onChange={(e) => setBizSettings({ ...bizSettings, company_name: e.target.value })}
+                className="input-cls"
+              />
+            </label>
+            <label className="block">
+              <span className="mb-1 block font-semibold text-slate-800">Currency</span>
+              <select
+                value={bizSettings.currency_code}
+                onChange={(e) => {
+                  const code = e.target.value;
+                  const map: Record<string, string> = {
+                    USD: "$",
+                    LKR: "Rs ",
+                    EUR: "€",
+                    GBP: "£",
+                    INR: "₹",
+                    AUD: "A$",
+                    CAD: "C$",
+                    JPY: "¥",
+                  };
+                  setBizSettings({ ...bizSettings, currency_code: code, currency_symbol: map[code] || code });
+                }}
+                className="input-cls"
+              >
+                <option value="USD">USD ($) — US Dollar</option>
+                <option value="LKR">LKR (Rs) — Sri Lankan Rupee</option>
+                <option value="EUR">EUR (€) — Euro</option>
+                <option value="GBP">GBP (£) — British Pound</option>
+                <option value="INR">INR (₹) — Indian Rupee</option>
+                <option value="AUD">AUD (A$) — Australian Dollar</option>
+                <option value="CAD">CAD (C$) — Canadian Dollar</option>
+                <option value="JPY">JPY (¥) — Japanese Yen</option>
+              </select>
+            </label>
+          </div>
+
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+            <label className="block">
+              <span className="mb-1 block font-semibold text-slate-800">Currency Symbol</span>
+              <input
+                value={bizSettings.currency_symbol}
+                onChange={(e) => setBizSettings({ ...bizSettings, currency_symbol: e.target.value })}
+                className="input-cls"
+              />
+            </label>
+            <label className="block">
+              <span className="mb-1 block font-semibold text-slate-800">Tax Label</span>
+              <input
+                value={bizSettings.tax_name}
+                onChange={(e) => setBizSettings({ ...bizSettings, tax_name: e.target.value })}
+                placeholder="VAT / GST / Sales Tax"
+                className="input-cls"
+              />
+            </label>
+            <label className="block">
+              <span className="mb-1 block font-semibold text-slate-800">Default Tax Rate (%)</span>
+              <input
+                type="number"
+                step="0.1"
+                min={0}
+                max={50}
+                value={bizSettings.default_tax_rate}
+                onChange={(e) => setBizSettings({ ...bizSettings, default_tax_rate: Number(e.target.value) })}
+                className="input-cls"
+              />
+            </label>
+          </div>
+
+          <div className="flex justify-end pt-1">
+            <button
+              type="submit"
+              className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 font-bold text-white hover:bg-indigo-500"
+            >
+              <Save className="h-3.5 w-3.5" /> Save Currency & Tax Settings
             </button>
           </div>
         </form>

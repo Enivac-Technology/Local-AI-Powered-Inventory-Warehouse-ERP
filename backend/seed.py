@@ -30,6 +30,9 @@ from models import (
     SalesOrder,
     SalesOrderItem,
     InventoryBatch,
+    ReturnOrder,
+    ProductBundle,
+    ProductBundleItem,
 )
 
 
@@ -39,6 +42,9 @@ def _utcnow() -> datetime:
 
 def seed_demo_data(db: Session, reset: bool = False) -> Dict[str, Any]:
     if reset:
+        db.query(ReturnOrder).delete()
+        db.query(ProductBundleItem).delete()
+        db.query(ProductBundle).delete()
         db.query(SalesOrderItem).delete()
         db.query(SalesOrder).delete()
         db.query(Customer).delete()
@@ -336,18 +342,18 @@ def seed_demo_data(db: Session, reset: bool = False) -> Dict[str, Any]:
         PurchaseOrderItem(purchase_order_id=po3.id, product_id=products[13].id, quantity=40, unit_cost=products[13].unit_cost),
     ])
 
-    # Add historical received POs with real on-time / late variance for Supplier Scorecard
+    # Add historical received POs with real on-time / late variance AND realistic price history
     hist_pos = [
-        # Apex: fast & on-time (4d actual vs 5d expected)
-        (sup_apex, wh_east, 30, 25, 26, products[0], 40, "On-time electronics delivery"),
-        (sup_apex, wh_west, 18, 13, 14, products[3], 50, "Early dock arrival"),
-        # GlobalTech: consistently late (16d actual vs 12d expected) -> triggers calibration!
-        (sup_global, wh_east, 45, 33, 29, products[2], 12, "Customs delay (+4d late)"),
-        (sup_global, wh_west, 24, 12, 8, products[2], 10, "Port congestion (+4d late)"),
-        # MetroPack: super reliable (2d actual vs 3d expected)
-        (sup_metro, wh_east, 20, 17, 18, products[7], 150, "Express pallet delivery"),
+        # Apex: fast & on-time, previously $38.00 vs current $42.00 (+10.5% price hike!)
+        (sup_apex, wh_east, 30, 25, 26, products[0], 40, 38.00, "On-time electronics delivery"),
+        (sup_apex, wh_west, 18, 13, 14, products[3], 50, 24.50, "Early dock arrival"),
+        # GlobalTech: late AND raised price from $150 -> $165 (+10% hike!)
+        (sup_global, wh_east, 45, 33, 29, products[2], 12, 150.00, "Customs delay (+4d late)"),
+        (sup_global, wh_west, 24, 12, 8, products[2], 10, 165.00, "Port congestion (+4d late, price increased)"),
+        # MetroPack: super reliable and lowered price from $4.60 -> $4.20 (-8.7% drop!)
+        (sup_metro, wh_east, 20, 17, 18, products[7], 150, 4.60, "Express pallet delivery"),
     ]
-    for idx, (s, wh, created_ago, exp_ago, rcv_ago, prod, qty, note) in enumerate(hist_pos, start=4):
+    for idx, (s, wh, created_ago, exp_ago, rcv_ago, prod, qty, unit_cost_override, note) in enumerate(hist_pos, start=4):
         hpo = PurchaseOrder(
             po_number=f"PO-{(now - timedelta(days=created_ago)).strftime('%Y%m%d')}-{idx:03d}",
             supplier_id=s.id,
@@ -365,7 +371,7 @@ def seed_demo_data(db: Session, reset: bool = False) -> Dict[str, Any]:
                 purchase_order_id=hpo.id,
                 product_id=prod.id,
                 quantity=qty,
-                unit_cost=prod.unit_cost,
+                unit_cost=unit_cost_override,
             )
         )
 
@@ -460,6 +466,62 @@ def seed_demo_data(db: Session, reset: bool = False) -> Dict[str, Any]:
         ),
     ]
     db.add_all(batches)
+
+    # 8. Product Bundles / Kits
+    kit1 = ProductBundle(
+        sku="KIT-START-01",
+        name="Starter Warehouse Scanning Kit",
+        description="Complete receiving station: 1 Wireless Scanner + 1 Thermal Printer + 5 Thermal Label Rolls",
+        bundle_price=349.00,
+    )
+    kit2 = ProductBundle(
+        sku="KIT-PACK-02",
+        name="Fulfillment Packing Station Bundle",
+        description="Ready-to-ship bundle: 2 Box Packs + 2 Packing Tape Packs + 1 Safety Vest",
+        bundle_price=159.00,
+    )
+    db.add_all([kit1, kit2])
+    db.flush()
+    db.add_all([
+        ProductBundleItem(bundle_id=kit1.id, product_id=products[0].id, quantity=1),
+        ProductBundleItem(bundle_id=kit1.id, product_id=products[1].id, quantity=1),
+        ProductBundleItem(bundle_id=kit1.id, product_id=products[7].id, quantity=5),
+        ProductBundleItem(bundle_id=kit2.id, product_id=products[10].id, quantity=2),
+        ProductBundleItem(bundle_id=kit2.id, product_id=products[11].id, quantity=2),
+        ProductBundleItem(bundle_id=kit2.id, product_id=products[12].id, quantity=1),
+    ])
+
+    # 9. Sample Returns (RMA)
+    db.add_all([
+        ReturnOrder(
+            rma_number=f"RMA-{now.strftime('%Y%m%d')}-001",
+            return_type="CUSTOMER",
+            party_name="Northstar Retail Group",
+            product_id=products[3].id,
+            warehouse_id=wh_east.id,
+            quantity=2,
+            unit_amount=products[3].selling_price,
+            credit_amount=round(products[3].selling_price * 2, 2),
+            disposition="RESTOCK",
+            reason="Ordered extra units by mistake — unopened boxes",
+            reference=so1.so_number,
+            performed_by="warehouse",
+        ),
+        ReturnOrder(
+            rma_number=f"RMA-{now.strftime('%Y%m%d')}-002",
+            return_type="CUSTOMER",
+            party_name="Harbor Medical & Lab Supply",
+            product_id=products[0].id,
+            warehouse_id=wh_east.id,
+            quantity=1,
+            unit_amount=products[0].selling_price,
+            credit_amount=products[0].selling_price,
+            disposition="DAMAGED",
+            reason="Cracked housing during courier transit",
+            reference=so3.so_number,
+            performed_by="warehouse",
+        ),
+    ])
 
     db.commit()
 

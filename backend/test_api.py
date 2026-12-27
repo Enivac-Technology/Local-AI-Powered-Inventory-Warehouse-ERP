@@ -56,6 +56,23 @@ from main import (
     update_alert_config,
     dispatch_alerts,
     run_daily_demo_tick,
+    get_business_settings,
+    update_business_settings,
+    get_sales_order_pick_list,
+    create_return,
+    list_returns,
+    create_bundle,
+    list_bundles,
+    sell_bundle,
+    get_profitability,
+    get_executive_summary,
+    get_supplier_price_history,
+    create_integration,
+    list_integrations,
+    trigger_pull_orders,
+    trigger_push_stock,
+    backup_summary,
+    export_full_backup,
 )
 from schemas import (
     WarehouseCreate,
@@ -82,6 +99,12 @@ from schemas import (
     FirebaseLoginRequest,
     UserCreate,
     AlertConfigUpdate,
+    BusinessSettingsUpdate,
+    ReturnCreate,
+    BundleCreate,
+    BundleItemCreate,
+    BundleSellRequest,
+    StoreIntegrationCreate,
 )
 from ml_engine import (
     aggregate_demand_forecast,
@@ -594,5 +617,140 @@ def test_rbac_audit_trail_and_alert_center():
         )
         assert fb2.user.role == "VIEWER"
         os.environ.pop("ALLOW_UNVERIFIED_FIREBASE_DEV", None)
+    finally:
+        db.close()
+
+
+def test_everyday_operations_rma_picklist_bundles_and_settings():
+    from seed import seed_demo_data
+
+    _reset_db()
+    db = SessionLocal()
+    try:
+        seed_demo_data(db, reset=True)
+
+        # 1. Multi-Currency & Tax Settings
+        cfg = update_business_settings(
+            BusinessSettingsUpdate(
+                company_name="Enivac Lanka",
+                currency_code="LKR",
+                tax_name="VAT",
+                default_tax_rate=18.0,
+            ),
+            db=db,
+            current_user=None,
+        )
+        assert cfg.currency_code == "LKR"
+        assert cfg.currency_symbol == "Rs "
+        assert cfg.default_tax_rate == 18.0
+        assert get_business_settings(db=db).company_name == "Enivac Lanka"
+
+        # 2. Pick & Pack List (sorted by bin_location ASC)
+        from models import SalesOrder, Warehouse, Product
+        so = db.query(SalesOrder).filter(SalesOrder.status == "CONFIRMED").first()
+        assert so is not None
+        pl = get_sales_order_pick_list(so.id, db=db)
+        assert pl["so_number"] == so.so_number
+        bins = [x["bin_location"] for x in pl["items"]]
+        assert bins == sorted(bins)
+
+        # 3. Returns & Damaged Goods (RMA)
+        wh = db.query(Warehouse).filter(Warehouse.code == "WH-EAST").first()
+        prod = db.query(Product).filter(Product.sku == "EL-1004").first()
+        assert wh and prod
+        before_stock = lookup_product_by_code("EL-1004", db=db).total_stock
+        rma = create_return(
+            ReturnCreate(
+                return_type="CUSTOMER",
+                party_name="Northstar Retail",
+                product_id=prod.id,
+                warehouse_id=wh.id,
+                quantity=3,
+                disposition="RESTOCK",
+                reason="Unopened return",
+            ),
+            db=db,
+            current_user=None,
+        )
+        assert rma.rma_number.startswith("RMA-")
+        assert lookup_product_by_code("EL-1004", db=db).total_stock == before_stock + 3
+        assert list_returns(db=db)["summary"]["total_rmas"] >= 3
+
+        # 4. Product Bundles / Kits + Auto Component Stock Deduction
+        p1 = db.query(Product).filter(Product.sku == "EL-1001").first()
+        p2 = db.query(Product).filter(Product.sku == "AC-3001").first()
+        assert p1 and p2
+        b = create_bundle(
+            BundleCreate(
+                sku="KIT-TEST-99",
+                name="Test Scanner Combo",
+                bundle_price=150.0,
+                items=[
+                    BundleItemCreate(product_id=p1.id, quantity=1),
+                    BundleItemCreate(product_id=p2.id, quantity=2),
+                ],
+            ),
+            db=db,
+            current_user=None,
+        )
+        assert b.sku == "KIT-TEST-99"
+        assert len(list_bundles(db=db)) >= 3
+
+        p1_before = lookup_product_by_code("EL-1001", db=db).total_stock
+        p2_before = lookup_product_by_code("AC-3001", db=db).total_stock
+        sale = sell_bundle(
+            b.id,
+            BundleSellRequest(warehouse_id=wh.id, quantity=2, customer_name="Walk-in"),
+            db=db,
+            current_user=None,
+        )
+        assert sale["kits_sold"] == 2
+        assert lookup_product_by_code("EL-1001", db=db).total_stock == p1_before - 2
+        assert lookup_product_by_code("AC-3001", db=db).total_stock == p2_before - 4
+
+        # 5. Smarter Business Insights (Profit & Margin, Executive Summary, Supplier Price History)
+        prof = get_profitability(days=90, db=db)
+        assert prof["summary"]["total_net_profit"] > 0
+        assert len(prof["by_product"]) >= 5
+        assert len(prof["by_category"]) >= 3
+        assert len(prof["by_customer"]) >= 2
+
+        dig = get_executive_summary(period="weekly", db=db)
+        assert dig["period"] == "weekly"
+        assert dig["kpis"]["revenue"] > 0
+        assert len(dig["top_movers"]) >= 1
+
+        prices = get_supplier_price_history(db=db)
+        assert prices["summary"]["price_hikes_detected"] >= 2
+        assert prices["summary"]["price_drops_detected"] >= 1
+
+        # 6. Integrations (Shopify/WooCommerce Sync) & Full ZIP Backup
+        st = create_integration(
+            StoreIntegrationCreate(
+                platform="SHOPIFY",
+                store_name="Enivac Online",
+                store_url="https://enivac-demo.myshopify.com",
+                default_warehouse_id=wh.id,
+            ),
+            db=db,
+            current_user=None,
+        )
+        assert st.platform == "SHOPIFY"
+        assert len(list_integrations(db=db)) == 1
+
+        pull_res = trigger_pull_orders(st.id, simulate=True, db=db, current_user=None)
+        assert pull_res["imported"] == 1
+
+        push_res = trigger_push_stock(st.id, simulate=True, db=db, current_user=None)
+        assert push_res["pushed"] >= 14
+
+        bk_sum = backup_summary(db=db)
+        assert bk_sum["total_records"] > 100
+        bk_resp = export_full_backup(db=db, current_user=None)
+        with zipfile.ZipFile(io.BytesIO(bk_resp.body)) as zf:
+            names = zf.namelist()
+            assert "manifest.json" in names
+            assert "csv/products.csv" in names
+            assert any(n.endswith(".json") and n.startswith("enivac_backup_") for n in names)
     finally:
         db.close()

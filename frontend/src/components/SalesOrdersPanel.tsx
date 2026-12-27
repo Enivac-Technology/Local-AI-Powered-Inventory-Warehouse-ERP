@@ -13,6 +13,7 @@ import {
   Truck,
   X,
   Lock,
+  ClipboardList,
 } from "lucide-react";
 import {
   api,
@@ -20,12 +21,14 @@ import {
   type SalesOrder,
   type Product,
   type Warehouse,
+  type BusinessSettings,
 } from "@/lib/api";
-import { printSalesInvoice } from "@/lib/barcode";
+import { printSalesInvoice, printPickList } from "@/lib/barcode";
 
 interface Props {
   products: Product[];
   warehouses: Warehouse[];
+  settings?: BusinessSettings | null;
   onDataChanged: (msg: string) => void;
 }
 
@@ -35,7 +38,8 @@ interface SOLine {
   unit_price: string;
 }
 
-export function SalesOrdersPanel({ products, warehouses, onDataChanged }: Props) {
+export function SalesOrdersPanel({ products, warehouses, settings, onDataChanged }: Props) {
+  const sym = settings?.currency_symbol || "$";
   const activeProducts = useMemo(() => products.filter((p) => !p.is_archived), [products]);
   const activeWarehouses = useMemo(() => warehouses.filter((w) => !w.is_archived), [warehouses]);
 
@@ -218,7 +222,7 @@ export function SalesOrdersPanel({ products, warehouses, onDataChanged }: Props)
         <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
           <div className="text-xs font-semibold text-slate-600">Shipped Sales Revenue</div>
           <div className="mt-1 text-2xl font-extrabold text-emerald-700">
-            ${totalShippedRev.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+            {sym}{totalShippedRev.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
           </div>
         </div>
       </div>
@@ -284,8 +288,24 @@ export function SalesOrdersPanel({ products, warehouses, onDataChanged }: Props)
                   </div>
 
                   <div className="flex flex-wrap items-center gap-1.5">
+                    {(so.status === "DRAFT" || so.status === "CONFIRMED") && (
+                      <button
+                        onClick={async () => {
+                          try {
+                            const pl = await api.getSalesOrderPickList(so.id);
+                            printPickList(pl, settings);
+                          } catch (err) {
+                            onDataChanged(err instanceof Error ? err.message : "Failed to load pick list");
+                          }
+                        }}
+                        className="inline-flex items-center gap-1 rounded-lg border border-violet-300 bg-violet-50 px-2.5 py-1.5 text-[11px] font-semibold text-violet-800 hover:bg-violet-100"
+                        title="Print Bin-Sorted Warehouse Picking Checklist"
+                      >
+                        <ClipboardList className="h-3.5 w-3.5" /> Pick List
+                      </button>
+                    )}
                     <button
-                      onClick={() => printSalesInvoice(so)}
+                      onClick={() => printSalesInvoice(so, settings)}
                       className="inline-flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 hover:bg-slate-50"
                       title="Print or Save PDF Invoice"
                     >

@@ -441,3 +441,127 @@ class AlertConfigOut(BaseModel):
 
     class Config:
         from_attributes = True
+
+
+# --- Returns & Damaged Goods (RMA) ---
+class ReturnCreate(BaseModel):
+    return_type: str = "CUSTOMER"  # CUSTOMER or SUPPLIER
+    party_name: str
+    product_id: int
+    warehouse_id: int
+    quantity: int = Field(gt=0)
+    unit_amount: Optional[float] = None
+    disposition: str = "RESTOCK"  # RESTOCK or DAMAGED
+    reason: str = ""
+    reference: str = ""
+
+
+class ReturnOut(BaseModel):
+    id: int
+    rma_number: str
+    return_type: str
+    party_name: str
+    product_id: int
+    product_sku: str
+    product_name: str
+    warehouse_id: int
+    warehouse_name: str
+    warehouse_code: str
+    quantity: int
+    unit_amount: float
+    credit_amount: float
+    disposition: str
+    reason: str
+    reference: str
+    status: str
+    performed_by: str
+    created_at: datetime
+
+
+# --- Product Bundles / Kits ---
+class BundleItemCreate(BaseModel):
+    product_id: int
+    quantity: int = Field(gt=0)
+
+
+class BundleCreate(BaseModel):
+    sku: str
+    name: str
+    description: str = ""
+    bundle_price: float = Field(ge=0)
+    items: List[BundleItemCreate]
+
+
+class BundleSellRequest(BaseModel):
+    warehouse_id: int
+    quantity: int = Field(default=1, gt=0)
+    customer_name: str = ""
+    notes: str = ""
+
+
+class BundleItemOut(BaseModel):
+    id: int
+    product_id: int
+    product_sku: str
+    product_name: str
+    quantity: int
+    unit_cost: float
+    selling_price: float
+    total_stock: int
+
+
+class BundleOut(BaseModel):
+    id: int
+    sku: str
+    name: str
+    description: str
+    bundle_price: float
+    component_cost_total: float
+    separate_retail_total: float
+    buildable_qty: int
+    items: List[BundleItemOut] = []
+
+
+# --- Multi-Currency & Tax Settings ---
+class BusinessSettingsUpdate(BaseModel):
+    company_name: Optional[str] = None
+    currency_code: Optional[str] = None
+    currency_symbol: Optional[str] = None
+    tax_name: Optional[str] = None
+    default_tax_rate: Optional[float] = Field(default=None, ge=0.0, le=50.0)
+
+
+class BusinessSettingsOut(BaseModel):
+    company_name: str
+    currency_code: str
+    currency_symbol: str
+    tax_name: str
+    default_tax_rate: float
+
+    class Config:
+        from_attributes = True
+
+
+# --- Integrations (Shopify / WooCommerce) ---
+class StoreIntegrationCreate(BaseModel):
+    platform: str  # SHOPIFY or WOOCOMMERCE
+    store_name: str
+    store_url: str
+    api_key: str = ""
+    api_secret: str = ""
+    default_warehouse_id: Optional[int] = None
+    auto_sync_enabled: bool = True
+
+
+class StoreIntegrationOut(BaseModel):
+    id: int
+    platform: str
+    store_name: str
+    store_url: str
+    has_credentials: bool
+    default_warehouse_id: Optional[int]
+    warehouse_code: str = ""
+    auto_sync_enabled: bool
+    last_synced_at: Optional[datetime]
+    last_sync_status: str
+    created_at: datetime
