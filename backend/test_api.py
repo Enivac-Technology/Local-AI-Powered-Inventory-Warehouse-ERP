@@ -46,6 +46,15 @@ from main import (
     consume_batch,
     get_audit_bins,
     reconcile_cycle_count,
+    login,
+    firebase_login,
+    create_user,
+    list_users,
+    list_audit_logs,
+    get_alerts,
+    acknowledge_alert,
+    update_alert_config,
+    dispatch_alerts,
 )
 from schemas import (
     WarehouseCreate,
@@ -68,6 +77,10 @@ from schemas import (
     BatchConsumeRequest,
     CycleCountEntry,
     CycleCountReconcileRequest,
+    LoginRequest,
+    FirebaseLoginRequest,
+    UserCreate,
+    AlertConfigUpdate,
 )
 from ml_engine import (
     aggregate_demand_forecast,
@@ -467,5 +480,110 @@ def test_sales_orders_fefo_batches_and_cycle_audit():
         assert audit_res["net_unit_variance"] == -2
         assert audit_res["net_value_impact"] == -20.0
         assert lookup_product_by_code("LOT-001", db=db).total_stock == 13
+    finally:
+        db.close()
+
+
+def test_rbac_audit_trail_and_alert_center():
+    import pytest
+    from fastapi import HTTPException
+    from auth import decode_access_token, require_roles
+    from models import User
+    from seed import seed_demo_data
+
+    _reset_db()
+    db = SessionLocal()
+    try:
+        seed_demo_data(db, reset=True)
+
+        # 1. Login as Admin & Viewer
+        admin_res = login(LoginRequest(username="admin", password="admin123"), db=db)
+        assert admin_res.user.role == "ADMIN"
+        decoded = decode_access_token(admin_res.access_token)
+        assert decoded and decoded["username"] == "admin"
+
+        viewer_res = login(LoginRequest(username="viewer", password="viewer123"), db=db)
+        assert viewer_res.user.role == "VIEWER"
+
+        # 2. Verify RBAC guard blocks VIEWER and allows ADMIN
+        admin_user = db.query(User).filter(User.username == "admin").first()
+        viewer_user = db.query(User).filter(User.username == "viewer").first()
+        guard = require_roles("ADMIN", "WAREHOUSE_MANAGER")
+        assert guard(admin_user) == admin_user
+        with pytest.raises(HTTPException) as exc:
+            guard(viewer_user)
+        assert exc.value.status_code == 403
+
+        # 3. Create new user + verify Audit Trail
+        new_u = create_user(
+            UserCreate(username="auditor1", full_name="Casey Auditor", role="VIEWER", password="secret123"),
+            db=db,
+            current_user=admin_user,
+        )
+        assert new_u.username == "auditor1"
+        assert len(list_users(db=db)) == 5
+
+        logs = list_audit_logs(action=None, username=None, limit=50, db=db)
+        actions = {l.action for l in logs}
+        assert "USER_LOGIN" in actions
+        assert "USER_CREATED" in actions
+
+        # 4. Alert Center + Acknowledge + Config + Dispatch
+        alerts = get_alerts(db=db)
+        assert alerts["unread_count"] >= 2
+        first_key = alerts["alerts"][0]["key"]
+        ack = acknowledge_alert(first_key, db=db, current_user=admin_user)
+        assert ack["acknowledged"] is True
+        after_ack = get_alerts(db=db)
+        assert after_ack["unread_count"] == alerts["unread_count"] - 1
+
+        cfg = update_alert_config(
+            AlertConfigUpdate(stockout_critical_days=10, email_recipients="ops@enivac.local"),
+            db=db,
+            current_user=admin_user,
+        )
+        assert cfg.stockout_critical_days == 10
+
+        disp = dispatch_alerts(db=db, current_user=admin_user)
+        assert disp["alert_count"] >= after_ack["unread_count"]
+
+        # 5. Firebase Auth Token Exchange & Auto-Provisioning (first Firebase user = ADMIN, second = VIEWER)
+        import json
+        import time
+        from auth import _b64url_encode
+
+        os.environ["ALLOW_UNVERIFIED_FIREBASE_DEV"] = "true"
+        os.environ.pop("FIREBASE_WEB_API_KEY", None)
+
+        def _fake_fb_jwt(uid: str, email: str, name: str) -> str:
+            hdr = _b64url_encode(json.dumps({"alg": "RS256", "typ": "JWT"}).encode())
+            pld = _b64url_encode(
+                json.dumps(
+                    {
+                        "aud": "enivac-erp",
+                        "iss": "https://securetoken.google.com/enivac-erp",
+                        "sub": uid,
+                        "user_id": uid,
+                        "email": email,
+                        "name": name,
+                        "exp": int(time.time()) + 3600,
+                    }
+                ).encode()
+            )
+            return f"{hdr}.{pld}.sig"
+
+        fb1 = firebase_login(
+            FirebaseLoginRequest(id_token=_fake_fb_jwt("uid-001", "owner@company.com", "Owner User")),
+            db=db,
+        )
+        assert fb1.user.role == "ADMIN"
+        assert fb1.user.email == "owner@company.com"
+
+        fb2 = firebase_login(
+            FirebaseLoginRequest(id_token=_fake_fb_jwt("uid-002", "staff@company.com", "Staff User")),
+            db=db,
+        )
+        assert fb2.user.role == "VIEWER"
+        os.environ.pop("ALLOW_UNVERIFIED_FIREBASE_DEV", None)
     finally:
         db.close()

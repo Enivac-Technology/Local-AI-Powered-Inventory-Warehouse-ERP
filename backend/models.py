@@ -99,6 +99,7 @@ class StockMovement(Base):
     unit_price = Column(Float, default=0.0)
     reference = Column(String(100), default="")
     notes = Column(Text, default="")
+    performed_by = Column(String(100), default="System")
     created_at = Column(DateTime, default=utcnow, index=True)
 
     product = relationship("Product", back_populates="movements")
@@ -115,6 +116,7 @@ class PurchaseOrder(Base):
     status = Column(String(32), default="DRAFT", nullable=False)  # DRAFT, ORDERED, RECEIVED, CANCELLED
     expected_date = Column(DateTime, nullable=True)
     notes = Column(Text, default="")
+    approved_by = Column(String(100), default="")
     created_at = Column(DateTime, default=utcnow)
     received_at = Column(DateTime, nullable=True)
 
@@ -196,3 +198,53 @@ class InventoryBatch(Base):
 
     product = relationship("Product")
     warehouse = relationship("Warehouse")
+
+
+class User(Base):
+    __tablename__ = "users"
+
+    id = Column(Integer, primary_key=True, index=True)
+    firebase_uid = Column(String(128), unique=True, nullable=True, index=True)
+    username = Column(String(64), unique=True, nullable=False, index=True)
+    full_name = Column(String(120), nullable=False)
+    email = Column(String(150), nullable=True)
+    # ADMIN, WAREHOUSE_MANAGER, PROCUREMENT, VIEWER
+    role = Column(String(32), default="VIEWER", nullable=False)
+    password_hash = Column(String(256), nullable=False)
+    is_active = Column(Boolean, default=True, nullable=False)
+    created_at = Column(DateTime, default=utcnow)
+
+
+class AuditLog(Base):
+    __tablename__ = "audit_logs"
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=True)
+    username = Column(String(64), default="System", nullable=False, index=True)
+    user_role = Column(String(32), default="SYSTEM", nullable=False)
+    action = Column(String(64), nullable=False, index=True)
+    entity_type = Column(String(64), nullable=False)
+    entity_id = Column(String(64), default="")
+    summary = Column(Text, default="")
+    created_at = Column(DateTime, default=utcnow, index=True)
+
+
+class AlertConfig(Base):
+    __tablename__ = "alert_configs"
+
+    id = Column(Integer, primary_key=True, index=True)
+    stockout_critical_days = Column(Integer, default=7, nullable=False)
+    anomaly_score_threshold = Column(Float, default=65.0, nullable=False)
+    expiry_warning_days = Column(Integer, default=30, nullable=False)
+    webhook_url = Column(String(400), default="")
+    email_recipients = Column(String(400), default="")
+    updated_at = Column(DateTime, default=utcnow, onupdate=utcnow)
+
+
+class AlertAck(Base):
+    __tablename__ = "alert_acks"
+
+    id = Column(Integer, primary_key=True, index=True)
+    alert_key = Column(String(120), unique=True, nullable=False, index=True)
+    acknowledged_by = Column(String(100), default="System")
+    acknowledged_at = Column(DateTime, default=utcnow)

@@ -1,8 +1,24 @@
 const API_BASE = (process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000").replace(/\/+$/, "");
+const TOKEN_KEY = "enivac_auth_token";
+
+export function getStoredToken(): string | null {
+  if (typeof window === "undefined") return null;
+  return window.localStorage.getItem(TOKEN_KEY);
+}
+
+export function setStoredToken(token: string | null): void {
+  if (typeof window === "undefined") return;
+  if (token) {
+    window.localStorage.setItem(TOKEN_KEY, token);
+  } else {
+    window.localStorage.removeItem(TOKEN_KEY);
+  }
+}
 
 async function request<T>(path: string, options?: RequestInit): Promise<T> {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 60000);
+  const token = getStoredToken();
   let res: Response;
   try {
     res = await fetch(`${API_BASE}${path}`, {
@@ -10,6 +26,7 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
       signal: controller.signal,
       headers: {
         "Content-Type": "application/json",
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
         ...(options?.headers || {}),
       },
       cache: "no-store",
@@ -210,6 +227,7 @@ export interface StockMovement {
   unit_price: number;
   reference: string;
   notes: string;
+  performed_by?: string;
   created_at: string;
 }
 
@@ -223,6 +241,7 @@ export interface PurchaseOrder {
   status: "DRAFT" | "ORDERED" | "RECEIVED" | "CANCELLED";
   expected_date: string | null;
   notes: string;
+  approved_by?: string;
   created_at: string;
   received_at: string | null;
   total_cost: number;
@@ -499,6 +518,55 @@ export interface AuditReconcileResponse {
   }[];
 }
 
+export type UserRole = "ADMIN" | "WAREHOUSE_MANAGER" | "PROCUREMENT" | "VIEWER";
+
+export interface UserProfile {
+  id: number;
+  username: string;
+  full_name: string;
+  email: string | null;
+  role: UserRole;
+  is_active: boolean;
+  created_at: string;
+}
+
+export interface AuditLogEntry {
+  id: number;
+  username: string;
+  user_role: string;
+  action: string;
+  entity_type: string;
+  entity_id: string;
+  summary: string;
+  created_at: string;
+}
+
+export interface AlertItem {
+  key: string;
+  severity: "CRITICAL" | "HIGH" | "MEDIUM";
+  category: "STOCKOUT" | "ANOMALY" | "OVERDUE_PO" | "EXPIRY";
+  title: string;
+  detail: string;
+  target_tab: string;
+  acknowledged: boolean;
+  acknowledged_by: string | null;
+  created_at: string;
+}
+
+export interface AlertsResponse {
+  unread_count: number;
+  total_count: number;
+  alerts: AlertItem[];
+}
+
+export interface AlertConfig {
+  stockout_critical_days: number;
+  anomaly_score_threshold: number;
+  expiry_warning_days: number;
+  webhook_url: string;
+  email_recipients: string;
+}
+
 export function getExportUrl(path: string): string {
   return `${API_BASE}${path}`;
 }
@@ -697,4 +765,39 @@ export const api = {
       method: "POST",
       body: JSON.stringify(payload),
     }),
+  // Auth, RBAC Users, Audit Trail & Alerts
+  login: (username: string, password: string) =>
+    request<{ access_token: string; token_type: string; user: UserProfile }>("/api/auth/login", {
+      method: "POST",
+      body: JSON.stringify({ username, password }),
+    }),
+  loginWithFirebase: (idToken: string) =>
+    request<{ access_token: string; token_type: string; user: UserProfile }>("/api/auth/firebase", {
+      method: "POST",
+      body: JSON.stringify({ id_token: idToken }),
+    }),
+  getMe: () => request<UserProfile | null>("/api/auth/me"),
+  getUsers: () => request<UserProfile[]>("/api/users"),
+  createUser: (payload: { username: string; full_name: string; email?: string | null; role: UserRole; password: string }) =>
+    request<UserProfile>("/api/users", { method: "POST", body: JSON.stringify(payload) }),
+  updateUser: (userId: number, payload: Record<string, unknown>) =>
+    request<UserProfile>(`/api/users/${userId}`, { method: "PATCH", body: JSON.stringify(payload) }),
+  getAuditLogs: (action?: string, username?: string, limit = 100) => {
+    const p = new URLSearchParams();
+    if (action && action !== "ALL") p.set("action", action);
+    if (username) p.set("username", username);
+    p.set("limit", String(limit));
+    return request<AuditLogEntry[]>(`/api/audit-logs?${p.toString()}`);
+  },
+  getAlerts: () => request<AlertsResponse>("/api/alerts"),
+  acknowledgeAlert: (alertKey: string) =>
+    request<{ acknowledged: boolean; alert_key: string; acknowledged_by: string }>(
+      `/api/alerts/${encodeURIComponent(alertKey)}/acknowledge`,
+      { method: "POST" }
+    ),
+  getAlertConfig: () => request<AlertConfig>("/api/alerts/config"),
+  updateAlertConfig: (payload: Partial<AlertConfig>) =>
+    request<AlertConfig>("/api/alerts/config", { method: "PUT", body: JSON.stringify(payload) }),
+  dispatchAlerts: () =>
+    request<{ webhook: string; email: string; alert_count: number }>("/api/alerts/dispatch", { method: "POST" }),
 };

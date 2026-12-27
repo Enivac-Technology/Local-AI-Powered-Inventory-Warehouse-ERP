@@ -1,6 +1,10 @@
+import json
 import os
+import smtplib
+import urllib.request
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
+from email.message import EmailMessage
 from typing import List, Optional
 
 from fastapi import Depends, FastAPI, HTTPException, Query
@@ -9,7 +13,7 @@ from fastapi.responses import Response
 from sqlalchemy import inspect as sa_inspect, text as sa_text
 from sqlalchemy.orm import Session
 
-from database import Base, engine, get_db
+from database import Base, engine, get_db, SessionLocal
 from models import (
     Warehouse,
     Supplier,
@@ -22,6 +26,10 @@ from models import (
     SalesOrder,
     SalesOrderItem,
     InventoryBatch,
+    User,
+    AuditLog,
+    AlertConfig,
+    AlertAck,
 )
 from schemas import (
     WarehouseCreate,
@@ -58,6 +66,25 @@ from schemas import (
     BatchConsumeRequest,
     BatchOut,
     CycleCountReconcileRequest,
+    LoginRequest,
+    FirebaseLoginRequest,
+    LoginResponse,
+    UserCreate,
+    UserUpdate,
+    UserOut,
+    AuditLogOut,
+    AlertConfigUpdate,
+    AlertConfigOut,
+)
+from auth import (
+    ROLES,
+    create_access_token,
+    ensure_default_users,
+    get_optional_user,
+    hash_password,
+    require_roles,
+    verify_firebase_id_token,
+    verify_password,
 )
 from ml_engine import (
     forecast_product_demand,
@@ -101,12 +128,58 @@ def _ensure_schema_columns():
                 conn.execute(
                     sa_text(f"ALTER TABLE {table} ADD COLUMN is_archived BOOLEAN NOT NULL DEFAULT {default_expr}")
                 )
+    if inspector.has_table("stock_movements"):
+        cols = {c["name"] for c in inspector.get_columns("stock_movements")}
+        if "performed_by" not in cols:
+            with engine.begin() as conn:
+                conn.execute(sa_text("ALTER TABLE stock_movements ADD COLUMN performed_by VARCHAR(100) DEFAULT 'System'"))
+    if inspector.has_table("purchase_orders"):
+        cols = {c["name"] for c in inspector.get_columns("purchase_orders")}
+        if "approved_by" not in cols:
+            with engine.begin() as conn:
+                conn.execute(sa_text("ALTER TABLE purchase_orders ADD COLUMN approved_by VARCHAR(100) DEFAULT ''"))
+    if inspector.has_table("users"):
+        cols = {c["name"] for c in inspector.get_columns("users")}
+        if "firebase_uid" not in cols:
+            with engine.begin() as conn:
+                conn.execute(sa_text("ALTER TABLE users ADD COLUMN firebase_uid VARCHAR(128)"))
+
+
+def _resolve_user(user: Optional[User]) -> Optional[User]:
+    return user if isinstance(user, User) else None
+
+
+def _record_audit(
+    db: Session,
+    user: Optional[User],
+    action: str,
+    entity_type: str,
+    entity_id: str,
+    summary: str,
+) -> None:
+    u = _resolve_user(user)
+    db.add(
+        AuditLog(
+            user_id=u.id if u else None,
+            username=u.username if u else "System",
+            user_role=u.role if u else "SYSTEM",
+            action=action,
+            entity_type=entity_type,
+            entity_id=str(entity_id),
+            summary=summary,
+        )
+    )
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     Base.metadata.create_all(bind=engine)
     _ensure_schema_columns()
+    db = SessionLocal()
+    try:
+        ensure_default_users(db)
+    finally:
+        db.close()
     yield
 
 
@@ -202,6 +275,7 @@ def _serialize_po(po: PurchaseOrder) -> PurchaseOrderOut:
         status=po.status,
         expected_date=po.expected_date,
         notes=po.notes or "",
+        approved_by=po.approved_by or "",
         created_at=po.created_at,
         received_at=po.received_at,
         total_cost=round(total_cost, 2),
@@ -590,6 +664,7 @@ def list_movements(
             unit_price=m.unit_price,
             reference=m.reference or "",
             notes=m.notes or "",
+            performed_by=m.performed_by or "System",
             created_at=m.created_at,
         )
         for m in rows
@@ -610,7 +685,13 @@ def _get_or_create_level(db: Session, product_id: int, warehouse_id: int) -> Inv
 
 
 @app.post("/api/movements", response_model=StockMovementOut, status_code=201)
-def create_movement(payload: StockMovementCreate, db: Session = Depends(get_db)):
+def create_movement(
+    payload: StockMovementCreate,
+    db: Session = Depends(get_db),
+    current_user: Optional[User] = Depends(require_roles("ADMIN", "WAREHOUSE_MANAGER", "PROCUREMENT")),
+):
+    current_user = _resolve_user(current_user)
+    actor = current_user.username if current_user else "System"
     product = db.query(Product).filter(Product.id == payload.product_id).first()
     if not product:
         raise HTTPException(status_code=404, detail="Product not found")
@@ -720,6 +801,15 @@ def create_movement(payload: StockMovementCreate, db: Session = Depends(get_db))
         )
         db.add_all([mv, mv_in])
 
+    mv.performed_by = actor
+    _record_audit(
+        db,
+        current_user,
+        action=f"STOCK_{mtype}",
+        entity_type="movement",
+        entity_id=product.sku,
+        summary=f"{mtype} {mv.quantity:+d}u of {product.sku} at {warehouse.code} ({mv.reference})",
+    )
     db.commit()
     db.refresh(mv)
     return StockMovementOut(
@@ -734,6 +824,7 @@ def create_movement(payload: StockMovementCreate, db: Session = Depends(get_db))
         unit_price=mv.unit_price,
         reference=mv.reference or "",
         notes=mv.notes or "",
+        performed_by=mv.performed_by or actor,
         created_at=mv.created_at,
     )
 
@@ -794,7 +885,12 @@ def create_purchase_order(payload: PurchaseOrderCreate, db: Session = Depends(ge
 
 
 @app.patch("/api/purchase-orders/{po_id}/status", response_model=PurchaseOrderOut)
-def update_po_status(po_id: int, payload: PurchaseOrderStatusUpdate, db: Session = Depends(get_db)):
+def update_po_status(
+    po_id: int,
+    payload: PurchaseOrderStatusUpdate,
+    db: Session = Depends(get_db),
+    current_user: Optional[User] = Depends(require_roles("ADMIN", "PROCUREMENT", "WAREHOUSE_MANAGER")),
+):
     po = db.query(PurchaseOrder).filter(PurchaseOrder.id == po_id).first()
     if not po:
         raise HTTPException(status_code=404, detail="Purchase order not found")
@@ -806,7 +902,11 @@ def update_po_status(po_id: int, payload: PurchaseOrderStatusUpdate, db: Session
     if po.status == "RECEIVED":
         raise HTTPException(status_code=400, detail="Purchase order is already received")
 
+    current_user = _resolve_user(current_user)
+    actor = current_user.username if current_user else "System"
     po.status = new_status
+    if new_status in ("ORDERED", "RECEIVED"):
+        po.approved_by = actor
     if new_status == "RECEIVED":
         po.received_at = _utcnow()
         for it in po.items:
@@ -821,9 +921,18 @@ def update_po_status(po_id: int, payload: PurchaseOrderStatusUpdate, db: Session
                     unit_price=it.unit_cost,
                     reference=po.po_number,
                     notes=f"Received from {po.supplier.name if po.supplier else 'supplier'}",
+                    performed_by=actor,
                 )
             )
 
+    _record_audit(
+        db,
+        current_user,
+        action=f"PO_{new_status}",
+        entity_type="purchase_order",
+        entity_id=po.po_number,
+        summary=f"Marked {po.po_number} as {new_status} ({po.supplier.name if po.supplier else ''})",
+    )
     db.commit()
     db.refresh(po)
     return _serialize_po(po)
@@ -1130,7 +1239,11 @@ def get_warehouse_rebalancing(db: Session = Depends(get_db)):
 
 
 @app.post("/api/ai/rebalancing/execute", response_model=StockMovementOut, status_code=201)
-def execute_warehouse_rebalancing(payload: RebalanceExecuteRequest, db: Session = Depends(get_db)):
+def execute_warehouse_rebalancing(
+    payload: RebalanceExecuteRequest,
+    db: Session = Depends(get_db),
+    current_user: Optional[User] = Depends(require_roles("ADMIN", "WAREHOUSE_MANAGER")),
+):
     mv_payload = StockMovementCreate(
         product_id=payload.product_id,
         warehouse_id=payload.source_warehouse_id,
@@ -1140,7 +1253,7 @@ def execute_warehouse_rebalancing(payload: RebalanceExecuteRequest, db: Session 
         reference=f"REBAL-{_utcnow().strftime('%Y%m%d%H%M')}",
         notes="AI Smart Warehouse Rebalancing transfer",
     )
-    return create_movement(mv_payload, db)
+    return create_movement(mv_payload, db, current_user=_resolve_user(current_user))
 
 
 @app.get("/api/ai/dead-stock")
@@ -1366,7 +1479,12 @@ def create_sales_order(payload: SalesOrderCreate, db: Session = Depends(get_db))
 
 
 @app.patch("/api/sales-orders/{so_id}/status", response_model=SalesOrderOut)
-def update_so_status(so_id: int, payload: SalesOrderStatusUpdate, db: Session = Depends(get_db)):
+def update_so_status(
+    so_id: int,
+    payload: SalesOrderStatusUpdate,
+    db: Session = Depends(get_db),
+    current_user: Optional[User] = Depends(require_roles("ADMIN", "WAREHOUSE_MANAGER", "PROCUREMENT")),
+):
     so = db.query(SalesOrder).filter(SalesOrder.id == so_id).first()
     if not so:
         raise HTTPException(status_code=404, detail="Sales order not found")
@@ -1435,6 +1553,14 @@ def update_so_status(so_id: int, payload: SalesOrderStatusUpdate, db: Session = 
             lvl.reserved_qty = max(0, lvl.reserved_qty - it.quantity)
 
     so.status = new_status
+    _record_audit(
+        db,
+        current_user,
+        action=f"SO_{new_status}",
+        entity_type="sales_order",
+        entity_id=so.so_number,
+        summary=f"Sales Order {so.so_number} marked as {new_status} ({so.customer.name if so.customer else ''})",
+    )
     db.commit()
     db.refresh(so)
     return _serialize_so(so)
@@ -1630,7 +1756,13 @@ def get_audit_bins(warehouse_id: int = Query(...), db: Session = Depends(get_db)
 
 
 @app.post("/api/audit/reconcile")
-def reconcile_cycle_count(payload: CycleCountReconcileRequest, db: Session = Depends(get_db)):
+def reconcile_cycle_count(
+    payload: CycleCountReconcileRequest,
+    db: Session = Depends(get_db),
+    current_user: Optional[User] = Depends(require_roles("ADMIN", "WAREHOUSE_MANAGER")),
+):
+    current_user = _resolve_user(current_user)
+    actor = current_user.username if current_user else "System"
     wh = db.query(Warehouse).filter(Warehouse.id == payload.warehouse_id).first()
     if not wh:
         raise HTTPException(status_code=404, detail="Warehouse not found")
@@ -1670,6 +1802,7 @@ def reconcile_cycle_count(payload: CycleCountReconcileRequest, db: Session = Dep
                     unit_price=prod.unit_cost,
                     reference=ref,
                     notes=note_txt,
+                    performed_by=actor,
                 )
             )
             results.append(
@@ -1685,6 +1818,15 @@ def reconcile_cycle_count(payload: CycleCountReconcileRequest, db: Session = Dep
                 }
             )
 
+    if variances_found > 0:
+        _record_audit(
+            db,
+            current_user,
+            action="CYCLE_AUDIT",
+            entity_type="audit",
+            entity_id=ref,
+            summary=f"Posted {variances_found} audit adjustments at {wh.code} (net {net_unit_variance:+d}u, ${net_value_impact:,.2f}) — {payload.audit_reason}",
+        )
     db.commit()
     return {
         "reference": ref,
@@ -1695,3 +1837,416 @@ def reconcile_cycle_count(payload: CycleCountReconcileRequest, db: Session = Dep
         "net_value_impact": round(net_value_impact, 2),
         "adjustments": results,
     }
+
+
+# ==============================================================================
+# SECURITY, RBAC, USER AUDIT TRAIL & ALERT CENTER
+# ==============================================================================
+
+def _get_or_create_alert_config(db: Session) -> AlertConfig:
+    cfg = db.query(AlertConfig).first()
+    if not cfg:
+        cfg = AlertConfig(
+            stockout_critical_days=7,
+            anomaly_score_threshold=65.0,
+            expiry_warning_days=30,
+            webhook_url="",
+            email_recipients="",
+        )
+        db.add(cfg)
+        db.commit()
+        db.refresh(cfg)
+    return cfg
+
+
+@app.post("/api/auth/login", response_model=LoginResponse)
+def login(payload: LoginRequest, db: Session = Depends(get_db)):
+    ensure_default_users(db)
+    user = db.query(User).filter(User.username == payload.username.strip().lower()).first()
+    if not user or not user.is_active or not verify_password(payload.password, user.password_hash):
+        raise HTTPException(status_code=401, detail="Invalid username or password")
+    token = create_access_token(user)
+    _record_audit(db, user, action="USER_LOGIN", entity_type="user", entity_id=user.username, summary=f"{user.username} ({user.role}) signed in")
+    db.commit()
+    return LoginResponse(access_token=token, user=UserOut.model_validate(user))
+
+
+@app.post("/api/auth/firebase", response_model=LoginResponse)
+def firebase_login(payload: FirebaseLoginRequest, db: Session = Depends(get_db)):
+    """Verify a Firebase Authentication ID token, sync/provision the RBAC user, and return a session token."""
+    fb = verify_firebase_id_token(payload.id_token)
+    uid = fb["uid"]
+    email = fb["email"] or None
+    display_name = fb["name"] or (email.split("@")[0] if email else f"user-{uid[:6]}")
+
+    user = db.query(User).filter(User.firebase_uid == uid).first()
+    if not user and email:
+        user = db.query(User).filter(User.email.ilike(email)).first()
+        if user:
+            user.firebase_uid = uid
+
+    if not user:
+        admin_emails = {
+            e.strip().lower()
+            for e in os.getenv("FIREBASE_ADMIN_EMAILS", "").split(",")
+            if e.strip()
+        }
+        has_fb_admin = (
+            db.query(User)
+            .filter(User.firebase_uid != None, User.role == "ADMIN")  # noqa: E711
+            .first()
+            is not None
+        )
+        default_role = os.getenv("FIREBASE_DEFAULT_ROLE", "VIEWER").strip().upper()
+        if default_role not in ROLES:
+            default_role = "VIEWER"
+        assigned_role = "ADMIN" if ((email and email.lower() in admin_emails) or not has_fb_admin) else default_role
+
+        base_uname = (email.split("@")[0] if email else f"fb_{uid[:8]}").lower()
+        base_uname = "".join(ch for ch in base_uname if ch.isalnum() or ch in ("_", ".", "-"))[:48] or f"fb_{uid[:8]}"
+        uname = base_uname
+        suffix = 1
+        while db.query(User).filter(User.username == uname).first():
+            uname = f"{base_uname}{suffix}"
+            suffix += 1
+
+        user = User(
+            firebase_uid=uid,
+            username=uname,
+            full_name=display_name,
+            email=email,
+            role=assigned_role,
+            password_hash=hash_password(os.urandom(16).hex()),
+            is_active=True,
+        )
+        db.add(user)
+        db.flush()
+        _record_audit(
+            db,
+            user,
+            action="FIREBASE_USER_PROVISIONED",
+            entity_type="user",
+            entity_id=user.username,
+            summary=f"Provisioned Firebase user {email or uid} with role {user.role}",
+        )
+
+    if not user.is_active:
+        raise HTTPException(status_code=403, detail="Your ERP account has been disabled by an administrator")
+
+    token = create_access_token(user)
+    _record_audit(
+        db,
+        user,
+        action="FIREBASE_LOGIN",
+        entity_type="user",
+        entity_id=user.username,
+        summary=f"{user.username} ({user.role}) signed in via Firebase Auth",
+    )
+    db.commit()
+    db.refresh(user)
+    return LoginResponse(access_token=token, user=UserOut.model_validate(user))
+
+
+@app.get("/api/auth/me", response_model=Optional[UserOut])
+def auth_me(current_user: Optional[User] = Depends(get_optional_user)):
+    if not current_user:
+        return None
+    return UserOut.model_validate(current_user)
+
+
+@app.get("/api/users", response_model=List[UserOut])
+def list_users(db: Session = Depends(get_db)):
+    ensure_default_users(db)
+    return db.query(User).order_by(User.id.asc()).all()
+
+
+@app.post("/api/users", response_model=UserOut, status_code=201)
+def create_user(
+    payload: UserCreate,
+    db: Session = Depends(get_db),
+    current_user: Optional[User] = Depends(require_roles("ADMIN")),
+):
+    uname = payload.username.strip().lower()
+    role = payload.role.strip().upper()
+    if role not in ROLES:
+        raise HTTPException(status_code=400, detail=f"Invalid role. Must be one of: {', '.join(ROLES)}")
+    if db.query(User).filter(User.username == uname).first():
+        raise HTTPException(status_code=400, detail="Username already exists")
+    u = User(
+        username=uname,
+        full_name=payload.full_name.strip(),
+        email=payload.email.strip() if payload.email else None,
+        role=role,
+        password_hash=hash_password(payload.password),
+        is_active=True,
+    )
+    db.add(u)
+    db.flush()
+    _record_audit(db, current_user, action="USER_CREATED", entity_type="user", entity_id=u.username, summary=f"Created user {u.username} with role {u.role}")
+    db.commit()
+    db.refresh(u)
+    return u
+
+
+@app.patch("/api/users/{user_id}", response_model=UserOut)
+def update_user(
+    user_id: int,
+    payload: UserUpdate,
+    db: Session = Depends(get_db),
+    current_user: Optional[User] = Depends(require_roles("ADMIN")),
+):
+    u = db.query(User).filter(User.id == user_id).first()
+    if not u:
+        raise HTTPException(status_code=404, detail="User not found")
+    updates = payload.model_dump(exclude_unset=True)
+    if "role" in updates and updates["role"] is not None:
+        role = updates["role"].strip().upper()
+        if role not in ROLES:
+            raise HTTPException(status_code=400, detail=f"Invalid role. Must be one of: {', '.join(ROLES)}")
+        u.role = role
+    if "full_name" in updates and updates["full_name"] is not None:
+        u.full_name = updates["full_name"].strip()
+    if "email" in updates:
+        u.email = updates["email"].strip() if updates["email"] else None
+    if "is_active" in updates and updates["is_active"] is not None:
+        u.is_active = bool(updates["is_active"])
+    if "password" in updates and updates["password"]:
+        u.password_hash = hash_password(updates["password"])
+
+    _record_audit(db, current_user, action="USER_UPDATED", entity_type="user", entity_id=u.username, summary=f"Updated user {u.username} (role={u.role}, active={u.is_active})")
+    db.commit()
+    db.refresh(u)
+    return u
+
+
+@app.get("/api/audit-logs", response_model=List[AuditLogOut])
+def list_audit_logs(
+    action: Optional[str] = Query(default=None),
+    username: Optional[str] = Query(default=None),
+    limit: int = Query(default=100, le=500),
+    db: Session = Depends(get_db),
+):
+    q = db.query(AuditLog)
+    if action and action != "ALL":
+        q = q.filter(AuditLog.action == action)
+    if username:
+        q = q.filter(AuditLog.username.ilike(f"%{username}%"))
+    return q.order_by(AuditLog.created_at.desc()).limit(limit).all()
+
+
+@app.get("/api/alerts/config", response_model=AlertConfigOut)
+def get_alert_config(db: Session = Depends(get_db)):
+    return _get_or_create_alert_config(db)
+
+
+@app.put("/api/alerts/config", response_model=AlertConfigOut)
+def update_alert_config(
+    payload: AlertConfigUpdate,
+    db: Session = Depends(get_db),
+    current_user: Optional[User] = Depends(require_roles("ADMIN")),
+):
+    cfg = _get_or_create_alert_config(db)
+    for k, v in payload.model_dump(exclude_unset=True).items():
+        if v is not None:
+            setattr(cfg, k, v.strip() if isinstance(v, str) else v)
+    _record_audit(
+        db,
+        current_user,
+        action="ALERT_CONFIG_UPDATED",
+        entity_type="alert_config",
+        entity_id=str(cfg.id),
+        summary=f"Updated alert thresholds (stockout≤{cfg.stockout_critical_days}d, anomaly≥{cfg.anomaly_score_threshold}, expiry≤{cfg.expiry_warning_days}d)",
+    )
+    db.commit()
+    db.refresh(cfg)
+    return cfg
+
+
+@app.get("/api/alerts")
+def get_alerts(db: Session = Depends(get_db)):
+    cfg = _get_or_create_alert_config(db)
+    acks = {a.alert_key: a for a in db.query(AlertAck).all()}
+    now = _utcnow()
+    alerts = []
+
+    # 1. CRITICAL stockout risks
+    recs = compute_reorder_recommendations(db)
+    for r in recs:
+        if r["risk_level"] == "CRITICAL" or r["days_until_stockout"] <= cfg.stockout_critical_days:
+            key = f"stockout:{r['product_id']}"
+            ack = acks.get(key)
+            alerts.append(
+                {
+                    "key": key,
+                    "severity": "CRITICAL",
+                    "category": "STOCKOUT",
+                    "title": f"Critical Stockout Risk: {r['sku']}",
+                    "detail": f"{r['product_name']} has {r['current_stock']}u left (~{r['days_until_stockout']}d until stockout; lead time {r['lead_time_days']}d).",
+                    "target_tab": "forecast",
+                    "acknowledged": ack is not None,
+                    "acknowledged_by": ack.acknowledged_by if ack else None,
+                    "created_at": now.isoformat(),
+                }
+            )
+
+    # 2. HIGH IsolationForest anomalies
+    anoms = detect_anomalies(db)
+    for a in anoms:
+        if a["severity"] == "HIGH" or a["anomaly_score"] >= cfg.anomaly_score_threshold:
+            key = f"anomaly:{a['movement_id']}"
+            ack = acks.get(key)
+            alerts.append(
+                {
+                    "key": key,
+                    "severity": "HIGH",
+                    "category": "ANOMALY",
+                    "title": f"ML Anomaly Detected: {a['sku']} (Score {a['anomaly_score']})",
+                    "detail": a["explanation"],
+                    "target_tab": "intelligence",
+                    "acknowledged": ack is not None,
+                    "acknowledged_by": ack.acknowledged_by if ack else None,
+                    "created_at": a["created_at"],
+                }
+            )
+
+    # 3. Overdue Purchase Orders
+    overdue_pos = (
+        db.query(PurchaseOrder)
+        .filter(PurchaseOrder.status == "ORDERED", PurchaseOrder.expected_date != None, PurchaseOrder.expected_date < now)  # noqa: E711
+        .all()
+    )
+    for po in overdue_pos:
+        days_late = max(1, (now - po.expected_date).days) if po.expected_date else 1
+        key = f"overdue_po:{po.id}"
+        ack = acks.get(key)
+        alerts.append(
+            {
+                "key": key,
+                "severity": "HIGH",
+                "category": "OVERDUE_PO",
+                "title": f"Overdue Purchase Order: {po.po_number}",
+                "detail": f"{po.supplier.name if po.supplier else 'Supplier'} delivery is {days_late} day(s) past expected date.",
+                "target_tab": "operations",
+                "acknowledged": ack is not None,
+                "acknowledged_by": ack.acknowledged_by if ack else None,
+                "created_at": (po.expected_date or now).isoformat(),
+            }
+        )
+
+    # 4. Expired / Expiring-Soon FEFO Lots
+    exp_cutoff = now + timedelta(days=cfg.expiry_warning_days)
+    exp_batches = (
+        db.query(InventoryBatch)
+        .filter(InventoryBatch.quantity > 0, InventoryBatch.expiry_date != None, InventoryBatch.expiry_date <= exp_cutoff)  # noqa: E711
+        .all()
+    )
+    for b in exp_batches:
+        days_left = (b.expiry_date.date() - now.date()).days if b.expiry_date else 0
+        key = f"expiry:{b.id}"
+        ack = acks.get(key)
+        is_expired = days_left < 0
+        alerts.append(
+            {
+                "key": key,
+                "severity": "CRITICAL" if is_expired else "MEDIUM",
+                "category": "EXPIRY",
+                "title": f"{'Expired' if is_expired else 'Expiring'} Lot: {b.lot_number}",
+                "detail": f"{b.product.name if b.product else ''} ({b.quantity}u) {'expired ' + str(abs(days_left)) + 'd ago' if is_expired else 'expires in ' + str(days_left) + 'd'}.",
+                "target_tab": "audit",
+                "acknowledged": ack is not None,
+                "acknowledged_by": ack.acknowledged_by if ack else None,
+                "created_at": (b.expiry_date or now).isoformat(),
+            }
+        )
+
+    sev_rank = {"CRITICAL": 0, "HIGH": 1, "MEDIUM": 2}
+    alerts.sort(key=lambda x: (1 if x["acknowledged"] else 0, sev_rank.get(x["severity"], 9)))
+    unread_count = sum(1 for a in alerts if not a["acknowledged"])
+    return {
+        "unread_count": unread_count,
+        "total_count": len(alerts),
+        "alerts": alerts,
+    }
+
+
+@app.post("/api/alerts/{alert_key:path}/acknowledge")
+def acknowledge_alert(
+    alert_key: str,
+    db: Session = Depends(get_db),
+    current_user: Optional[User] = Depends(get_optional_user),
+):
+    current_user = _resolve_user(current_user)
+    actor = current_user.username if current_user else "System"
+    existing = db.query(AlertAck).filter(AlertAck.alert_key == alert_key).first()
+    if not existing:
+        db.add(AlertAck(alert_key=alert_key, acknowledged_by=actor))
+        _record_audit(db, current_user, action="ALERT_ACKNOWLEDGED", entity_type="alert", entity_id=alert_key, summary=f"Acknowledged alert {alert_key}")
+        db.commit()
+    return {"acknowledged": True, "alert_key": alert_key, "acknowledged_by": actor}
+
+
+@app.post("/api/alerts/dispatch")
+def dispatch_alerts(
+    db: Session = Depends(get_db),
+    current_user: Optional[User] = Depends(require_roles("ADMIN", "WAREHOUSE_MANAGER", "PROCUREMENT")),
+):
+    """Send unread CRITICAL/HIGH alerts to configured Webhook URL and/or SMTP email."""
+    cfg = _get_or_create_alert_config(db)
+    alert_data = get_alerts(db=db)
+    active = [a for a in alert_data["alerts"] if not a["acknowledged"]]
+    delivery = {"webhook": "not_configured", "email": "not_configured", "alert_count": len(active)}
+
+    if cfg.webhook_url:
+        payload_bytes = json.dumps(
+            {
+                "source": "Enivac ERP Alert Center",
+                "unread_count": len(active),
+                "alerts": active[:10],
+                "text": f"Enivac ERP: {len(active)} active alert(s) require attention.",
+            }
+        ).encode("utf-8")
+        try:
+            req = urllib.request.Request(
+                cfg.webhook_url,
+                data=payload_bytes,
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=8) as resp:
+                delivery["webhook"] = f"sent (HTTP {resp.status})"
+        except Exception as exc:
+            delivery["webhook"] = f"error: {exc}"
+
+    smtp_host = os.getenv("SMTP_HOST", "").strip()
+    if cfg.email_recipients and smtp_host:
+        try:
+            msg = EmailMessage()
+            msg["Subject"] = f"[Enivac ERP] {len(active)} Active Inventory Alert(s)"
+            msg["From"] = os.getenv("SMTP_FROM", "alerts@enivac-erp.local")
+            msg["To"] = cfg.email_recipients
+            lines = [f"- [{a['severity']}] {a['title']}: {a['detail']}" for a in active[:15]]
+            msg.set_content("\n".join(lines) or "No unread alerts.")
+            port = int(os.getenv("SMTP_PORT", "587"))
+            with smtplib.SMTP(smtp_host, port, timeout=8) as srv:
+                srv.starttls()
+                smtp_user = os.getenv("SMTP_USER", "")
+                smtp_pass = os.getenv("SMTP_PASS", "")
+                if smtp_user and smtp_pass:
+                    srv.login(smtp_user, smtp_pass)
+                srv.send_message(msg)
+            delivery["email"] = f"sent to {cfg.email_recipients}"
+        except Exception as exc:
+            delivery["email"] = f"error: {exc}"
+    elif cfg.email_recipients:
+        delivery["email"] = "saved (set SMTP_HOST env var to send live emails)"
+
+    _record_audit(
+        db,
+        current_user,
+        action="ALERT_DISPATCHED",
+        entity_type="alert",
+        entity_id="dispatch",
+        summary=f"Dispatched {len(active)} alert(s) — webhook: {delivery['webhook']}, email: {delivery['email']}",
+    )
+    db.commit()
+    return delivery

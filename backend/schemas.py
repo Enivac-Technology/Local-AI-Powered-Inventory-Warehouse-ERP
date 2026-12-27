@@ -141,6 +141,7 @@ class StockMovementOut(BaseModel):
     unit_price: float
     reference: str
     notes: str
+    performed_by: str = "System"
     created_at: datetime
 
 
@@ -179,6 +180,7 @@ class PurchaseOrderOut(BaseModel):
     status: str
     expected_date: Optional[datetime]
     notes: str
+    approved_by: str = ""
     created_at: datetime
     received_at: Optional[datetime]
     total_cost: float
@@ -361,3 +363,81 @@ class CycleCountReconcileRequest(BaseModel):
     audit_reason: str = "Routine Cycle Count"
     notes: str = ""
     counts: List[CycleCountEntry]
+
+
+# --- RBAC, Users, Audit Trail & Alert Center ---
+class LoginRequest(BaseModel):
+    username: str
+    password: str
+
+
+class FirebaseLoginRequest(BaseModel):
+    id_token: str
+
+
+class UserCreate(BaseModel):
+    username: str
+    full_name: str
+    email: Optional[str] = None
+    role: str = "VIEWER"
+    password: str = Field(min_length=4)
+
+
+class UserUpdate(BaseModel):
+    full_name: Optional[str] = None
+    email: Optional[str] = None
+    role: Optional[str] = None
+    is_active: Optional[bool] = None
+    password: Optional[str] = Field(default=None, min_length=4)
+
+
+class UserOut(BaseModel):
+    id: int
+    username: str
+    full_name: str
+    email: Optional[str] = None
+    role: str
+    is_active: bool
+    created_at: datetime
+
+    class Config:
+        from_attributes = True
+
+
+class LoginResponse(BaseModel):
+    access_token: str
+    token_type: str = "bearer"
+    user: UserOut
+
+
+class AuditLogOut(BaseModel):
+    id: int
+    username: str
+    user_role: str
+    action: str
+    entity_type: str
+    entity_id: str
+    summary: str
+    created_at: datetime
+
+    class Config:
+        from_attributes = True
+
+
+class AlertConfigUpdate(BaseModel):
+    stockout_critical_days: Optional[int] = Field(default=None, ge=1, le=90)
+    anomaly_score_threshold: Optional[float] = Field(default=None, ge=10.0, le=100.0)
+    expiry_warning_days: Optional[int] = Field(default=None, ge=1, le=365)
+    webhook_url: Optional[str] = None
+    email_recipients: Optional[str] = None
+
+
+class AlertConfigOut(BaseModel):
+    stockout_critical_days: int
+    anomaly_score_threshold: float
+    expiry_warning_days: int
+    webhook_url: str
+    email_recipients: str
+
+    class Config:
+        from_attributes = True

@@ -36,6 +36,10 @@ import {
   Sliders,
   Receipt,
   ClipboardCheck,
+  Bell,
+  ShieldCheck,
+  UserCircle,
+  Check,
 } from "lucide-react";
 import {
   api,
@@ -50,6 +54,8 @@ import {
   type AnomalyItem,
   type AbcXyzItem,
   type ForecastResponse,
+  type UserProfile,
+  type AlertsResponse,
 } from "@/lib/api";
 import { ForecastChart } from "@/components/ForecastChart";
 import { CategoryValueChart } from "@/components/CategoryValueChart";
@@ -61,9 +67,13 @@ import { LabelPrintModal } from "@/components/LabelPrintModal";
 import { SmarterAIStudio } from "@/components/SmarterAIStudio";
 import { SalesOrdersPanel } from "@/components/SalesOrdersPanel";
 import { BatchesAuditPanel } from "@/components/BatchesAuditPanel";
+import { GovernancePanel } from "@/components/GovernancePanel";
+import { LoginModal } from "@/components/LoginModal";
 import { printPurchaseOrder } from "@/lib/barcode";
+import { subscribeFirebaseAuth } from "@/lib/firebase";
+import { getStoredToken, setStoredToken } from "@/lib/api";
 
-type TabId = "overview" | "inventory" | "sales" | "audit" | "forecast" | "intelligence" | "strategy" | "operations";
+type TabId = "overview" | "inventory" | "sales" | "audit" | "forecast" | "intelligence" | "strategy" | "operations" | "governance";
 
 export default function ErpApp() {
   const [mounted, setMounted] = useState(false);
@@ -81,6 +91,12 @@ export default function ErpApp() {
   const [reorders, setReorders] = useState<ReorderRec[]>([]);
   const [anomalies, setAnomalies] = useState<AnomalyItem[]>([]);
   const [abcXyz, setAbcXyz] = useState<AbcXyzItem[]>([]);
+
+  // Auth & Alert Center
+  const [currentUser, setCurrentUser] = useState<UserProfile | null>(null);
+  const [showLoginModal, setShowLoginModal] = useState(false);
+  const [alertsData, setAlertsData] = useState<AlertsResponse | null>(null);
+  const [showAlertDrawer, setShowAlertDrawer] = useState(false);
 
   // Inventory filters
   const [search, setSearch] = useState("");
@@ -184,7 +200,7 @@ export default function ErpApp() {
     setLoading(true);
     setError(null);
     try {
-      const [ov, prods, whs, sups, mvs, pos, recs, anoms, abc] = await Promise.all([
+      const [ov, prods, whs, sups, mvs, pos, recs, anoms, abc, me, al] = await Promise.all([
         api.getOverview(),
         api.getProducts(undefined, undefined, showArchived),
         api.getWarehouses(showArchived),
@@ -194,6 +210,8 @@ export default function ErpApp() {
         api.getReorderRecommendations(),
         api.getAnomalies(),
         api.getAbcXyz(),
+        api.getMe().catch(() => null),
+        api.getAlerts().catch(() => null),
       ]);
       setOverview(ov);
       setProducts(prods);
@@ -204,6 +222,8 @@ export default function ErpApp() {
       setReorders(recs);
       setAnomalies(anoms);
       setAbcXyz(abc);
+      setCurrentUser(me);
+      setAlertsData(al);
 
       if (prods.length > 0) {
         setSelectedProductId((prev) => prev ?? prods[0].id);
@@ -236,6 +256,22 @@ export default function ErpApp() {
     setMounted(true);
     loadAll();
   }, [loadAll]);
+
+  // Keep Firebase Auth session synced with backend RBAC token across reloads
+  useEffect(() => {
+    return subscribeFirebaseAuth(async (fbUser) => {
+      if (fbUser && !getStoredToken()) {
+        try {
+          const idToken = await fbUser.getIdToken();
+          const res = await api.loginWithFirebase(idToken);
+          setStoredToken(res.access_token);
+          setCurrentUser(res.user);
+        } catch {
+          // handled gracefully if backend Firebase key isn't set yet
+        }
+      }
+    });
+  }, []);
 
   useEffect(() => {
     if (!selectedProductId) return;
@@ -526,6 +562,7 @@ export default function ErpApp() {
     },
     { id: "strategy", label: "AI Strategy & Sim", icon: <Sliders className="h-4 w-4" /> },
     { id: "operations", label: "Warehouses & POs", icon: <WarehouseIcon className="h-4 w-4" /> },
+    { id: "governance", label: "Governance & Audit", icon: <ShieldCheck className="h-4 w-4" /> },
   ];
 
   if (!mounted) {
@@ -636,6 +673,121 @@ export default function ErpApp() {
               >
                 <Upload className="h-3.5 w-3.5 text-indigo-600" /> Import / Export
               </button>
+
+              {/* Notification Bell & Alert Center Popover */}
+              <div className="relative">
+                <button
+                  onClick={() => setShowAlertDrawer((v) => !v)}
+                  className="relative rounded-lg border border-slate-300 bg-white p-1.5 text-slate-700 transition hover:bg-slate-50"
+                  title="Alert Center & Threshold Notifications"
+                >
+                  <Bell className="h-4 w-4" />
+                  {alertsData && alertsData.unread_count > 0 && (
+                    <span className="absolute -right-1.5 -top-1.5 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-rose-600 px-1 text-[9px] font-extrabold text-white">
+                      {alertsData.unread_count}
+                    </span>
+                  )}
+                </button>
+                {showAlertDrawer && (
+                  <div className="absolute right-0 z-40 mt-2 w-96 max-w-[92vw] rounded-2xl border border-slate-200 bg-white p-4 shadow-2xl">
+                    <div className="mb-3 flex items-center justify-between border-b border-slate-100 pb-2">
+                      <div>
+                        <div className="text-xs font-bold text-slate-950">Alert Center</div>
+                        <div className="text-[11px] text-slate-500">
+                          {alertsData?.unread_count ?? 0} unread of {alertsData?.total_count ?? 0} alerts
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          onClick={() => {
+                            setShowAlertDrawer(false);
+                            setActiveTab("governance");
+                          }}
+                          className="rounded-lg border border-slate-200 px-2 py-1 text-[10px] font-semibold text-indigo-700 hover:bg-indigo-50"
+                        >
+                          Rules
+                        </button>
+                        <button
+                          onClick={() => setShowAlertDrawer(false)}
+                          className="rounded-lg p-1 text-slate-500 hover:bg-slate-100"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                    {!alertsData || alertsData.alerts.length === 0 ? (
+                      <div className="py-6 text-center text-xs text-slate-500">
+                        All clear — no active stockout, anomaly, overdue PO, or expiry alerts.
+                      </div>
+                    ) : (
+                      <div className="max-h-80 space-y-2 overflow-y-auto pr-1">
+                        {alertsData.alerts.map((al) => (
+                          <div
+                            key={al.key}
+                            className={`rounded-xl border p-2.5 text-xs ${
+                              al.acknowledged
+                                ? "border-slate-200 bg-slate-50 opacity-60"
+                                : al.severity === "CRITICAL"
+                                ? "border-rose-200 bg-rose-50/50"
+                                : "border-amber-200 bg-amber-50/50"
+                            }`}
+                          >
+                            <div className="flex items-start justify-between gap-2">
+                              <button
+                                onClick={() => {
+                                  setShowAlertDrawer(false);
+                                  setActiveTab(al.target_tab as TabId);
+                                }}
+                                className="text-left"
+                              >
+                                <div className="flex items-center gap-1.5">
+                                  <span
+                                    className={`rounded px-1.5 py-0.5 text-[9px] font-bold ${
+                                      al.severity === "CRITICAL"
+                                        ? "bg-rose-600 text-white"
+                                        : al.severity === "HIGH"
+                                        ? "bg-amber-500 text-white"
+                                        : "bg-slate-600 text-white"
+                                    }`}
+                                  >
+                                    {al.severity}
+                                  </span>
+                                  <span className="font-bold text-slate-900">{al.title}</span>
+                                </div>
+                                <p className="mt-1 text-[11px] text-slate-600">{al.detail}</p>
+                              </button>
+                              {!al.acknowledged && (
+                                <button
+                                  onClick={async () => {
+                                    await api.acknowledgeAlert(al.key);
+                                    const refreshed = await api.getAlerts();
+                                    setAlertsData(refreshed);
+                                  }}
+                                  className="shrink-0 rounded-md border border-slate-300 bg-white p-1 text-slate-600 hover:bg-emerald-50 hover:text-emerald-700"
+                                  title="Acknowledge alert"
+                                >
+                                  <Check className="h-3 w-3" />
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {/* RBAC User Pill / Sign In */}
+              <button
+                onClick={() => setShowLoginModal(true)}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-800 transition hover:bg-slate-50"
+                title="Sign In or Switch RBAC Role"
+              >
+                <UserCircle className="h-3.5 w-3.5 text-indigo-600" />
+                {currentUser ? `${currentUser.username} (${currentUser.role.split("_")[0]})` : "Sign In"}
+              </button>
+
               <button
                 onClick={loadAll}
                 className="rounded-lg border border-slate-200 bg-white p-1.5 text-slate-500 transition hover:bg-slate-50 hover:text-slate-900"
@@ -1476,6 +1628,17 @@ export default function ErpApp() {
               {activeTab === "strategy" && (
                 <SmarterAIStudio
                   onActionComplete={async (msg) => {
+                    showToast(msg);
+                    await loadAll();
+                  }}
+                />
+              )}
+
+              {/* TAB: GOVERNANCE, RBAC, AUDIT TRAIL & ALERT SETTINGS */}
+              {activeTab === "governance" && (
+                <GovernancePanel
+                  currentUser={currentUser}
+                  onNotify={async (msg) => {
                     showToast(msg);
                     await loadAll();
                   }}
@@ -2435,6 +2598,19 @@ export default function ErpApp() {
           products={products}
           initialSelectedIds={labelModal.selectedIds}
           onClose={() => setLabelModal({ open: false })}
+        />
+      )}
+
+      {/* Modal: RBAC Sign In / Role Switcher */}
+      {showLoginModal && (
+        <LoginModal
+          currentUser={currentUser}
+          onClose={() => setShowLoginModal(false)}
+          onAuthenticated={async (u) => {
+            setCurrentUser(u);
+            showToast(u ? `Signed in as ${u.username} (${u.role})` : "Signed out");
+            await loadAll();
+          }}
         />
       )}
     </div>
