@@ -1,8 +1,8 @@
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || "";
+const API_BASE = (process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000").replace(/\/+$/, "");
 
 async function request<T>(path: string, options?: RequestInit): Promise<T> {
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 12000);
+  const timeout = setTimeout(() => controller.abort(), 60000);
   let res: Response;
   try {
     res = await fetch(`${API_BASE}${path}`, {
@@ -16,9 +16,9 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
     });
   } catch (err) {
     if (err instanceof DOMException && err.name === "AbortError") {
-      throw new Error("Request timed out (12s). Make sure the FastAPI backend is running on port 8000.");
+      throw new Error("Request timed out (60s). Backend may still be waking up or stopped — click Retry.");
     }
-    throw new Error("Cannot reach backend API. Make sure FastAPI is running on port 8000.");
+    throw new Error(`Cannot reach backend API (${API_BASE}). Make sure FastAPI is running.`);
   } finally {
     clearTimeout(timeout);
   }
