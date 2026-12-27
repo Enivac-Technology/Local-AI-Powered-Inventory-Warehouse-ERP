@@ -217,3 +217,21 @@ class BulkImportResult(BaseModel):
     errors: List[ImportRowError] = []
     preview: List[Dict[str, Any]] = []
     columns: List[str] = []
+
+
+# --- Smarter Offline AI ---
+class RebalanceExecuteRequest(BaseModel):
+    product_id: int
+    source_warehouse_id: int
+    destination_warehouse_id: int
+    quantity: int = Field(gt=0)
+
+
+class WhatIfRequest(BaseModel):
+    demand_change_pct: float = Field(default=0.0, ge=-80.0, le=300.0)
+    lead_time_multiplier: float = Field(default=1.0, ge=0.25, le=4.0)
+    service_level_z: float = Field(default=1.65, ge=1.0, le=2.58)
+
+
+class SupplierCalibrateRequest(BaseModel):
+    supplier_id: Optional[int] = None

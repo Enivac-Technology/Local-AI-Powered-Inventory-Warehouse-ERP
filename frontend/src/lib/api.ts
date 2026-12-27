@@ -273,6 +273,125 @@ export interface BulkImportResult {
   columns: string[];
 }
 
+export interface RebalanceItem {
+  product_id: number;
+  sku: string;
+  product_name: string;
+  category: string;
+  unit_cost: number;
+  source_warehouse_id: number;
+  source_warehouse_code: string;
+  source_warehouse_name: string;
+  source_stock: number;
+  destination_warehouse_id: number;
+  destination_warehouse_code: string;
+  destination_warehouse_name: string;
+  destination_stock: number;
+  recommended_transfer_qty: number;
+  cash_saved: number;
+  urgency: "CRITICAL" | "WARNING";
+  reason: string;
+}
+
+export interface RebalanceResponse {
+  recommendations: RebalanceItem[];
+  total_cash_saved: number;
+  total_units_rebalanceable: number;
+}
+
+export interface DeadStockItem {
+  product_id: number;
+  sku: string;
+  product_name: string;
+  category: string;
+  total_stock: number;
+  unit_cost: number;
+  selling_price: number;
+  trapped_capital: number;
+  trapped_retail_value: number;
+  days_since_last_sale: number;
+  last_sale_date: string | null;
+  tier: "SEVERE" | "HIGH" | "MODERATE";
+  recommended_discount_pct: number;
+  clearance_price: number;
+  estimated_recovery: number;
+  strategy: string;
+}
+
+export interface DeadStockResponse {
+  inactive_days_threshold: number;
+  summary: {
+    flagged_skus: number;
+    total_trapped_units: number;
+    total_trapped_capital: number;
+    total_trapped_retail: number;
+    estimated_clearance_recovery: number;
+  };
+  items: DeadStockItem[];
+}
+
+export interface WhatIfItem {
+  product_id: number;
+  sku: string;
+  product_name: string;
+  current_stock: number;
+  baseline_days_left: number;
+  simulated_days_left: number;
+  baseline_risk: "CRITICAL" | "WARNING" | "HEALTHY";
+  simulated_risk: "CRITICAL" | "WARNING" | "HEALTHY";
+  risk_worsened: boolean;
+  baseline_order_qty: number;
+  simulated_order_qty: number;
+  baseline_po_cost: number;
+  simulated_po_cost: number;
+  delta_capital: number;
+  simulated_lead_time: number;
+}
+
+export interface WhatIfResponse {
+  parameters: {
+    demand_change_pct: number;
+    lead_time_multiplier: number;
+    service_level_z: number;
+  };
+  baseline: {
+    critical_skus: number;
+    warning_skus: number;
+    working_capital_required: number;
+  };
+  simulated: {
+    critical_skus: number;
+    warning_skus: number;
+    working_capital_required: number;
+  };
+  deltas: {
+    critical_skus: number;
+    warning_skus: number;
+    working_capital_required: number;
+    newly_at_risk_skus: number;
+  };
+  items: WhatIfItem[];
+}
+
+export interface SupplierScorecardItem {
+  supplier_id: number;
+  supplier_name: string;
+  email: string | null;
+  total_pos: number;
+  received_pos: number;
+  overdue_open_pos: number;
+  total_spend: number;
+  configured_lead_time: number;
+  avg_actual_lead_time: number | null;
+  recommended_lead_time: number;
+  avg_delay_days: number;
+  configured_reliability: number;
+  on_time_rate_pct: number | null;
+  recommended_reliability: number;
+  needs_calibration: boolean;
+  grade: "A" | "B" | "C" | "D" | "NEW";
+}
+
 export function getExportUrl(path: string): string {
   return `${API_BASE}${path}`;
 }
@@ -386,4 +505,35 @@ export const api = {
       `/api/demo/seed${reset ? "?reset=true" : ""}`,
       { method: "POST" }
     ),
+  getWarehouseRebalancing: () => request<RebalanceResponse>("/api/ai/rebalancing"),
+  executeRebalancing: (payload: {
+    product_id: number;
+    source_warehouse_id: number;
+    destination_warehouse_id: number;
+    quantity: number;
+  }) =>
+    request<StockMovement>("/api/ai/rebalancing/execute", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  getDeadStock: (days = 60) => request<DeadStockResponse>(`/api/ai/dead-stock?days=${days}`),
+  runWhatIfSimulation: (payload: {
+    demand_change_pct: number;
+    lead_time_multiplier: number;
+    service_level_z: number;
+  }) =>
+    request<WhatIfResponse>("/api/ai/simulate", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  getSupplierScorecard: () => request<SupplierScorecardItem[]>("/api/ai/supplier-scorecard"),
+  calibrateSuppliers: (supplierId?: number) =>
+    request<{
+      calibrated_count: number;
+      calibrated_supplier_ids: number[];
+      scorecards: SupplierScorecardItem[];
+    }>("/api/ai/supplier-scorecard/calibrate", {
+      method: "POST",
+      body: JSON.stringify({ supplier_id: supplierId ?? null }),
+    }),
 };

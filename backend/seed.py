@@ -92,25 +92,25 @@ def seed_demo_data(db: Session, reset: bool = False) -> Dict[str, Any]:
         ("EL-1003", "Industrial Handheld RFID Reader", "Electronics", 165.00, 349.00, 15, 6, sup_global,
          [(wh_east, 5, "A-08"), (wh_west, 4, "A-09")], 1.8, 0.01, 0.65),  # CRITICAL, A-Y
         ("EL-1004", "USB-C Multi-Port Dock Station", "Electronics", 24.50, 59.99, 45, 20, sup_apex,
-         [(wh_east, 85, "A-12"), (wh_west, 64, "A-14")], 4.8, 0.00, 0.30),  # HEALTHY, A-X
+         [(wh_east, 6, "A-12"), (wh_west, 118, "A-14")], 4.8, 0.00, 0.30),  # REBALANCE: WH-EAST low, WH-WEST surplus
         ("HW-2001", "Heavy-Duty Steel Shelving Unit", "Hardware", 68.00, 149.00, 20, 8, sup_pac,
          [(wh_east, 22, "C-01"), (wh_cent, 14, "C-02")], 1.9, 0.01, 0.45),  # HEALTHY, B-X
         ("HW-2002", "Hydraulic Pallet Jack 5500lb", "Hardware", 240.00, 489.00, 8, 3, sup_pac,
          [(wh_east, 4, "D-01"), (wh_west, 3, "D-02")], 0.6, 0.00, 0.85),  # WARNING, B-Y
         ("HW-2003", "Digital Bench Scale 150lb", "Hardware", 38.00, 89.50, 25, 10, sup_pac,
-         [(wh_west, 42, "C-06"), (wh_cent, 28, "C-07")], 2.1, -0.01, 0.35),  # HEALTHY, B-X
+         [(wh_west, 42, "C-06"), (wh_cent, 4, "C-07")], 2.1, -0.01, 0.35),  # REBALANCE: WH-CENT low, WH-WEST surplus
         ("AC-3001", "2x1 Direct Thermal Labels (1000/Roll)", "Accessories", 4.20, 12.99, 120, 50, sup_metro,
          [(wh_east, 38, "E-01"), (wh_west, 24, "E-02"), (wh_cent, 18, "E-03")], 14.0, 0.04, 0.25),  # CRITICAL, B-X
         ("AC-3002", "4x6 Shipping Labels Fanfold (500pk)", "Accessories", 6.50, 17.50, 100, 40, sup_metro,
          [(wh_east, 145, "E-04"), (wh_west, 110, "E-05")], 11.5, 0.02, 0.22),  # HEALTHY, B-X
         ("AC-3003", "Scanner Replacement Battery Pack", "Accessories", 11.00, 29.99, 30, 12, sup_global,
-         [(wh_east, 22, "E-09"), (wh_west, 10, "E-10")], 1.4, -0.01, 1.15),  # WARNING, C-Z
+         [(wh_east, 22, "E-09"), (wh_west, 10, "E-10")], 0.0, 0.00, 0.0),  # DEAD STOCK (90+ days zero sales)
         ("PK-4001", "Corrugated Shipping Boxes 12x9x6 (25pk)", "Packaging", 14.00, 32.00, 80, 30, sup_metro,
          [(wh_east, 190, "F-01"), (wh_west, 160, "F-02"), (wh_cent, 95, "F-03")], 9.2, 0.01, 0.30),  # HEALTHY, A-X
         ("PK-4002", "Heavy-Duty Packing Tape (36 Rolls)", "Packaging", 22.00, 48.00, 40, 15, sup_metro,
          [(wh_east, 65, "F-06"), (wh_cent, 48, "F-07")], 3.5, 0.00, 0.40),  # HEALTHY, B-X
         ("SF-5001", "High-Vis ANSI Class 2 Safety Vest", "Safety Gear", 5.80, 16.50, 50, 20, sup_pac,
-         [(wh_east, 95, "G-01"), (wh_west, 70, "G-02")], 1.6, 0.00, 0.70),  # HEALTHY, C-Y
+         [(wh_east, 95, "G-01"), (wh_west, 70, "G-02")], 0.0, 0.00, 0.0),  # DEAD STOCK (65+ days zero sales)
         ("SF-5002", "Cut-Resistant Warehouse Gloves (12pr)", "Safety Gear", 15.50, 36.00, 35, 15, sup_pac,
          [(wh_east, 14, "G-04"), (wh_west, 11, "G-05")], 2.4, 0.02, 0.55),  # WARNING, C-Y
     ]
@@ -154,6 +154,8 @@ def seed_demo_data(db: Session, reset: bool = False) -> Dict[str, Any]:
         secondary_wh = stock_map[1][0] if len(stock_map) > 1 else primary_wh
 
         for d_offset in range(days_back, 0, -1):
+            if base_daily <= 0:
+                continue
             day_dt = (now - timedelta(days=d_offset)).replace(hour=rng.randint(9, 17), minute=rng.randint(0, 59))
             dow = day_dt.weekday()
             # Weekday higher demand, weekend softer
@@ -326,6 +328,39 @@ def seed_demo_data(db: Session, reset: bool = False) -> Dict[str, Any]:
         PurchaseOrderItem(purchase_order_id=po3.id, product_id=products[13].id, quantity=40, unit_cost=products[13].unit_cost),
     ])
 
+    # Add historical received POs with real on-time / late variance for Supplier Scorecard
+    hist_pos = [
+        # Apex: fast & on-time (4d actual vs 5d expected)
+        (sup_apex, wh_east, 30, 25, 26, products[0], 40, "On-time electronics delivery"),
+        (sup_apex, wh_west, 18, 13, 14, products[3], 50, "Early dock arrival"),
+        # GlobalTech: consistently late (16d actual vs 12d expected) -> triggers calibration!
+        (sup_global, wh_east, 45, 33, 29, products[2], 12, "Customs delay (+4d late)"),
+        (sup_global, wh_west, 24, 12, 8, products[2], 10, "Port congestion (+4d late)"),
+        # MetroPack: super reliable (2d actual vs 3d expected)
+        (sup_metro, wh_east, 20, 17, 18, products[7], 150, "Express pallet delivery"),
+    ]
+    for idx, (s, wh, created_ago, exp_ago, rcv_ago, prod, qty, note) in enumerate(hist_pos, start=4):
+        hpo = PurchaseOrder(
+            po_number=f"PO-{(now - timedelta(days=created_ago)).strftime('%Y%m%d')}-{idx:03d}",
+            supplier_id=s.id,
+            warehouse_id=wh.id,
+            status="RECEIVED",
+            expected_date=now - timedelta(days=exp_ago),
+            received_at=now - timedelta(days=rcv_ago),
+            notes=note,
+            created_at=now - timedelta(days=created_ago),
+        )
+        db.add(hpo)
+        db.flush()
+        db.add(
+            PurchaseOrderItem(
+                purchase_order_id=hpo.id,
+                product_id=prod.id,
+                quantity=qty,
+                unit_cost=prod.unit_cost,
+            )
+        )
+
     db.commit()
 
     return {
@@ -336,7 +371,7 @@ def seed_demo_data(db: Session, reset: bool = False) -> Dict[str, Any]:
             "suppliers": len(suppliers),
             "products": len(products),
             "movements": len(movements),
-            "purchase_orders": 3,
+            "purchase_orders": 3 + len(hist_pos),
         },
     }
 

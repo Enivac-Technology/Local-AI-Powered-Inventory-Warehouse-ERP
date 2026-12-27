@@ -33,6 +33,7 @@ import {
   Tag,
   Printer,
   FileDown,
+  Sliders,
 } from "lucide-react";
 import {
   api,
@@ -55,9 +56,10 @@ import { ManualPOModal } from "@/components/ManualPOModal";
 import { BulkImportExportModal } from "@/components/BulkImportExportModal";
 import { ScannerModal } from "@/components/ScannerModal";
 import { LabelPrintModal } from "@/components/LabelPrintModal";
+import { SmarterAIStudio } from "@/components/SmarterAIStudio";
 import { printPurchaseOrder } from "@/lib/barcode";
 
-type TabId = "overview" | "inventory" | "forecast" | "intelligence" | "operations";
+type TabId = "overview" | "inventory" | "forecast" | "intelligence" | "strategy" | "operations";
 
 export default function ErpApp() {
   const [mounted, setMounted] = useState(false);
@@ -516,6 +518,7 @@ export default function ErpApp() {
       icon: <ShieldAlert className="h-4 w-4" />,
       badge: overview?.kpis.anomalies_detected || undefined,
     },
+    { id: "strategy", label: "AI Strategy & Sim", icon: <Sliders className="h-4 w-4" /> },
     { id: "operations", label: "Warehouses & POs", icon: <WarehouseIcon className="h-4 w-4" /> },
   ];
 
@@ -599,9 +602,6 @@ export default function ErpApp() {
             <div>
               <div className="flex items-center gap-2.5">
                 <h1 className="text-xl font-extrabold tracking-tight text-slate-950">Enivac ERP Command Center</h1>
-                <span className="hidden rounded-full border border-emerald-300 bg-emerald-50 px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-emerald-800 sm:inline-flex items-center gap-1">
-                  <Sparkles className="h-3 w-3" /> Local ML Active
-                </span>
               </div>
               <p className="mt-0.5 text-xs font-medium text-slate-700">Real-Time Inventory, Multi-Warehouse Operations & Offline Predictive Intelligence</p>
             </div>
@@ -1442,7 +1442,17 @@ export default function ErpApp() {
                 </div>
               )}
 
-              {/* TAB 5: WAREHOUSES & PURCHASE ORDERS */}
+              {/* TAB 5: SMARTER OFFLINE AI (REBALANCING, WHAT-IF, DEAD STOCK, SUPPLIER SCORECARD) */}
+              {activeTab === "strategy" && (
+                <SmarterAIStudio
+                  onActionComplete={async (msg) => {
+                    showToast(msg);
+                    await loadAll();
+                  }}
+                />
+              )}
+
+              {/* TAB 6: WAREHOUSES & PURCHASE ORDERS */}
               {activeTab === "operations" && (
                 <div className="space-y-6">
                   {/* Warehouses */}

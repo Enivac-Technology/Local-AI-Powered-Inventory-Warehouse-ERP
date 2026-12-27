@@ -40,6 +40,9 @@ from schemas import (
     QueryRequest,
     BulkImportRequest,
     BulkImportResult,
+    RebalanceExecuteRequest,
+    WhatIfRequest,
+    SupplierCalibrateRequest,
 )
 from ml_engine import (
     forecast_product_demand,
@@ -48,6 +51,10 @@ from ml_engine import (
     detect_anomalies,
     compute_abc_xyz_classification,
     answer_offline_query,
+    compute_warehouse_rebalancing,
+    compute_dead_stock_analysis,
+    simulate_what_if_scenario,
+    compute_supplier_scorecard,
 )
 from import_export import (
     TEMPLATES,
@@ -1086,3 +1093,67 @@ def get_abc_xyz(db: Session = Depends(get_db)):
 @app.post("/api/ai/query")
 def run_offline_query(payload: QueryRequest, db: Session = Depends(get_db)):
     return answer_offline_query(db, payload.query)
+
+
+@app.get("/api/ai/rebalancing")
+def get_warehouse_rebalancing(db: Session = Depends(get_db)):
+    return compute_warehouse_rebalancing(db)
+
+
+@app.post("/api/ai/rebalancing/execute", response_model=StockMovementOut, status_code=201)
+def execute_warehouse_rebalancing(payload: RebalanceExecuteRequest, db: Session = Depends(get_db)):
+    mv_payload = StockMovementCreate(
+        product_id=payload.product_id,
+        warehouse_id=payload.source_warehouse_id,
+        destination_warehouse_id=payload.destination_warehouse_id,
+        movement_type="TRANSFER",
+        quantity=payload.quantity,
+        reference=f"REBAL-{_utcnow().strftime('%Y%m%d%H%M')}",
+        notes="AI Smart Warehouse Rebalancing transfer",
+    )
+    return create_movement(mv_payload, db)
+
+
+@app.get("/api/ai/dead-stock")
+def get_dead_stock_analysis(
+    days: int = Query(default=60, ge=14, le=365),
+    db: Session = Depends(get_db),
+):
+    return compute_dead_stock_analysis(db, inactive_days=days)
+
+
+@app.post("/api/ai/simulate")
+def run_what_if_simulation(payload: WhatIfRequest, db: Session = Depends(get_db)):
+    return simulate_what_if_scenario(
+        db,
+        demand_change_pct=payload.demand_change_pct,
+        lead_time_multiplier=payload.lead_time_multiplier,
+        service_level_z=payload.service_level_z,
+    )
+
+
+@app.get("/api/ai/supplier-scorecard")
+def get_supplier_scorecard(db: Session = Depends(get_db)):
+    return compute_supplier_scorecard(db)
+
+
+@app.post("/api/ai/supplier-scorecard/calibrate")
+def calibrate_suppliers(payload: SupplierCalibrateRequest, db: Session = Depends(get_db)):
+    cards = compute_supplier_scorecard(db)
+    updated_ids: List[int] = []
+    for c in cards:
+        if payload.supplier_id is not None and c["supplier_id"] != payload.supplier_id:
+            continue
+        if not c["needs_calibration"]:
+            continue
+        sup = db.query(Supplier).filter(Supplier.id == c["supplier_id"]).first()
+        if sup:
+            sup.lead_time_days = c["recommended_lead_time"]
+            sup.reliability_score = c["recommended_reliability"]
+            updated_ids.append(sup.id)
+    db.commit()
+    return {
+        "calibrated_count": len(updated_ids),
+        "calibrated_supplier_ids": updated_ids,
+        "scorecards": compute_supplier_scorecard(db),
+    }

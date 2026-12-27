@@ -31,6 +31,12 @@ from main import (
     export_reorders_csv,
     export_abc_xyz_csv,
     export_purchase_order_csv,
+    get_warehouse_rebalancing,
+    execute_warehouse_rebalancing,
+    get_dead_stock_analysis,
+    run_what_if_simulation,
+    get_supplier_scorecard,
+    calibrate_suppliers,
 )
 from schemas import (
     WarehouseCreate,
@@ -42,6 +48,9 @@ from schemas import (
     PurchaseOrderCreate,
     PurchaseOrderItemCreate,
     BulkImportRequest,
+    RebalanceExecuteRequest,
+    WhatIfRequest,
+    SupplierCalibrateRequest,
 )
 from ml_engine import (
     aggregate_demand_forecast,
@@ -274,7 +283,7 @@ def test_seed_demo_data_and_ml_outputs():
         assert res["counts"]["suppliers"] == 4
         assert res["counts"]["products"] == 14
         assert res["counts"]["movements"] > 100
-        assert res["counts"]["purchase_orders"] == 3
+        assert res["counts"]["purchase_orders"] == 8
 
         # Verify ML models produce meaningful outputs on demo data
         recs = compute_reorder_recommendations(db)
@@ -285,5 +294,41 @@ def test_seed_demo_data_and_ml_outputs():
 
         abc = compute_abc_xyz_classification(db)
         assert len(abc) == 14
+
+        # 1. Smart Warehouse Rebalancing + 1-click Execute Transfer
+        reb = get_warehouse_rebalancing(db=db)
+        assert len(reb["recommendations"]) >= 1
+        assert reb["total_cash_saved"] > 0
+        first_reb = reb["recommendations"][0]
+        mv = execute_warehouse_rebalancing(
+            RebalanceExecuteRequest(
+                product_id=first_reb["product_id"],
+                source_warehouse_id=first_reb["source_warehouse_id"],
+                destination_warehouse_id=first_reb["destination_warehouse_id"],
+                quantity=first_reb["recommended_transfer_qty"],
+            ),
+            db=db,
+        )
+        assert mv.movement_type == "TRANSFER_OUT"
+
+        # 2. Dead Stock & Capital-Tied-Up Analyzer
+        ds = get_dead_stock_analysis(days=60, db=db)
+        assert ds["summary"]["flagged_skus"] >= 2
+        assert ds["summary"]["total_trapped_capital"] > 0
+
+        # 3. What-If Scenario Simulator (+30% demand, 2x lead time)
+        sim = run_what_if_simulation(
+            WhatIfRequest(demand_change_pct=30.0, lead_time_multiplier=2.0, service_level_z=1.65),
+            db=db,
+        )
+        assert sim["simulated"]["working_capital_required"] >= sim["baseline"]["working_capital_required"]
+        assert len(sim["items"]) == 14
+
+        # 4. Dynamic Supplier Scorecard + Auto-Calibration
+        cards = get_supplier_scorecard(db=db)
+        assert len(cards) == 4
+        assert any(c["needs_calibration"] for c in cards)
+        cal = calibrate_suppliers(SupplierCalibrateRequest(supplier_id=None), db=db)
+        assert cal["calibrated_count"] >= 1
     finally:
         db.close()
