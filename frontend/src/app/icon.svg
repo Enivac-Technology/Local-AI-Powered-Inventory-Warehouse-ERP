@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="enivacBg" x1="0" y1="0" x2="64" y2="64" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#4f46e5"/>
+      <stop offset="52%" stop-color="#7c3aed"/>
+      <stop offset="100%" stop-color="#06b6d4"/>
+    </linearGradient>
+    <linearGradient id="cubeTop" x1="16" y1="14" x2="48" y2="30" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="100%" stop-color="#cffafe"/>
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="16" fill="url(#enivacBg)"/>
+  <rect x="1.5" y="1.5" width="61" height="61" rx="14.5" stroke="#ffffff" stroke-opacity="0.22" stroke-width="1.5"/>
+  <!-- Isometric warehouse cube -->
+  <path d="M32 13L50 23.2L32 33.4L14 23.2L32 13Z" fill="url(#cubeTop)"/>
+  <path d="M14 23.2L32 33.4V51.5L14 41.3V23.2Z" fill="#ffffff" fill-opacity="0.24"/>
+  <path d="M50 23.2L32 33.4V51.5L50 41.3V23.2Z" fill="#ffffff" fill-opacity="0.46"/>
+  <!-- Precision E / AI circuit accent -->
+  <path d="M32 13L50 23.2V41.3L32 51.5L14 41.3V23.2L32 13Z" stroke="#ffffff" stroke-opacity="0.9" stroke-width="2" stroke-linejoin="round"/>
+  <path d="M32 33.4V51.5" stroke="#ffffff" stroke-width="2" stroke-linecap="round"/>
+  <circle cx="32" cy="23.2" r="3.2" fill="#4f46e5"/>
+  <circle cx="32" cy="23.2" r="1.5" fill="#22d3ee"/>
+</svg>

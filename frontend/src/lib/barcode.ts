@@ -281,6 +281,8 @@ export function playScanBeep(success = true): void {
   }
 }
 
+const PRINT_LOGO_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="34" height="34" fill="none"><defs><linearGradient id="pBg" x1="0" y1="0" x2="64" y2="64" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#4f46e5"/><stop offset="52%" stop-color="#7c3aed"/><stop offset="100%" stop-color="#06b6d4"/></linearGradient></defs><rect width="64" height="64" rx="16" fill="url(#pBg)"/><path d="M32 13L50 23.2L32 33.4L14 23.2L32 13Z" fill="#ffffff"/><path d="M14 23.2L32 33.4V51.5L14 41.3V23.2Z" fill="#ffffff" fill-opacity="0.28"/><path d="M50 23.2L32 33.4V51.5L50 41.3V23.2Z" fill="#ffffff" fill-opacity="0.5"/><path d="M32 13L50 23.2V41.3L32 51.5L14 41.3V23.2L32 13Z" stroke="#ffffff" stroke-width="2" stroke-linejoin="round"/><circle cx="32" cy="23.2" r="3" fill="#4f46e5"/></svg>`;
+
 // ============================================================
 // 4. Printable Purchase Order PDF / HTML View
 // ============================================================
@@ -339,8 +341,7 @@ export function printPurchaseOrder(po: PurchaseOrder): void {
 <body>
   <div class="header">
     <div>
-      <div class="brand">ENIVAC ERP</div>
-      <div class="sub">Purchase Order Document</div>
+      <div style="display:flex;align-items:center;gap:10px">${PRINT_LOGO_SVG}<div><div class="brand">ENIVAC ERP</div><div class="sub">Purchase Order Document</div></div></div>
       <div style="width:180px;margin-top:8px">${barcode}</div>
     </div>
     <div class="po-meta">
@@ -453,8 +454,7 @@ export function printSalesInvoice(so: SalesOrder): void {
 <body>
   <div class="header">
     <div>
-      <div class="brand">ENIVAC ERP</div>
-      <div class="sub">Sales Invoice & Dispatch Slip</div>
+      <div style="display:flex;align-items:center;gap:10px">${PRINT_LOGO_SVG}<div><div class="brand">ENIVAC ERP</div><div class="sub">Sales Invoice & Dispatch Slip</div></div></div>
       <div style="width:180px;margin-top:8px">${barcode}</div>
     </div>
     <div class="meta">

@@ -13,7 +13,6 @@ import {
   ArrowDownRight,
   CheckCircle2,
   AlertTriangle,
-  Cpu,
   ShoppingCart,
   ArrowRightLeft,
   Layers,
@@ -70,6 +69,7 @@ import { SalesOrdersPanel } from "@/components/SalesOrdersPanel";
 import { BatchesAuditPanel } from "@/components/BatchesAuditPanel";
 import { GovernancePanel } from "@/components/GovernancePanel";
 import { LoginView } from "@/components/LoginView";
+import { EnivacLogoMark } from "@/components/EnivacLogo";
 import { printPurchaseOrder } from "@/lib/barcode";
 import { subscribeFirebaseAuth, firebaseSignOut, getSavedFirebaseProfile } from "@/lib/firebase";
 import { getStoredToken, setStoredToken } from "@/lib/api";
@@ -661,9 +661,7 @@ export default function ErpApp() {
       {/* Sidebar */}
       <aside className="hidden w-64 shrink-0 flex-col border-r border-neutral-800 bg-black text-neutral-200 md:flex">
         <div className="flex items-center gap-3 border-b border-neutral-800 px-5 py-5">
-          <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-500 via-violet-500 to-cyan-400 text-white shadow-lg shadow-indigo-500/30 ring-1 ring-white/15">
-            <Cpu className="h-5 w-5" />
-          </div>
+          <EnivacLogoMark size={40} className="shadow-lg shadow-indigo-500/30 rounded-2xl" />
           <div>
             <div className="flex items-center gap-1.5 text-base font-extrabold tracking-tight text-white">
               Enivac <span className="bg-gradient-to-r from-indigo-400 to-cyan-300 bg-clip-text text-transparent">ERP</span>
@@ -727,6 +725,7 @@ export default function ErpApp() {
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <div className="flex items-center gap-2.5">
+                <EnivacLogoMark size={28} className="md:hidden" />
                 <h1 className="text-xl font-extrabold tracking-tight text-slate-950">Enivac ERP Command Center</h1>
               </div>
               <p className="mt-0.5 text-xs font-medium text-slate-700">Real-Time Inventory, Multi-Warehouse Operations & Offline Predictive Intelligence</p>

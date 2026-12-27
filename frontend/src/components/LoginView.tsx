@@ -2,7 +2,6 @@
 
 import React, { useState } from "react";
 import {
-  Cpu,
   ShieldCheck,
   KeyRound,
   Mail,
@@ -12,6 +11,7 @@ import {
   Sparkles,
   Warehouse,
 } from "lucide-react";
+import { EnivacLogoMark } from "@/components/EnivacLogo";
 import { api, setStoredToken, type UserProfile } from "@/lib/api";
 import {
   firebaseSignInWithEmail,
@@ -127,9 +127,7 @@ export function LoginView({ onSuccess }: Props) {
       {/* Left Brand Panel */}
       <div className="hidden w-1/2 flex-col justify-between bg-black p-12 text-white lg:flex">
         <div className="flex items-center gap-3">
-          <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-500 via-violet-500 to-cyan-400 text-white shadow-lg shadow-indigo-500/30 ring-1 ring-white/15">
-            <Cpu className="h-6 w-6" />
-          </div>
+          <EnivacLogoMark size={44} className="shadow-lg shadow-indigo-500/30 rounded-2xl" />
           <div>
             <div className="text-xl font-extrabold tracking-tight">
               Enivac <span className="bg-gradient-to-r from-indigo-400 to-cyan-300 bg-clip-text text-transparent">ERP</span>
@@ -170,6 +168,12 @@ export function LoginView({ onSuccess }: Props) {
 
       {/* Right Auth Card */}
       <div className="flex flex-1 flex-col items-center justify-center p-6 sm:p-10">
+        <div className="mb-6 flex items-center gap-2.5 lg:hidden">
+          <EnivacLogoMark size={38} />
+          <div className="text-xl font-extrabold tracking-tight text-slate-950">
+            Enivac <span className="text-indigo-600">ERP</span>
+          </div>
+        </div>
         <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-7 shadow-xl">
           <div className="mb-6 flex items-center justify-between">
             <div>
